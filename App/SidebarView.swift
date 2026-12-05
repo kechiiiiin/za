@@ -1,7 +1,9 @@
 import SwiftUI
 import ZaCore
 
-/// 左: 一番上にヘスティア本人（会話が新しい順）→ 担当（確認待ち／動いている／そのほか）→ ＋担当を足す・今日の使用量
+/// 左: 一番上にヘスティア本人（会話が新しい順）→ 担当（フォルダごと・フォルダの外は最後）→ ＋担当を足す・今日の使用量。
+/// 状態は各担当のバッジで出す。フォルダは ▾／▸ でたためて、たたんだ見出しに確認待ち・動いているの数
+/// 右クリック: 担当（フォルダへ移す・担当を外す）・フォルダの見出し（名前を変える・消す）・空き（新しいフォルダ）
 struct SidebarView: View {
     @ObservedObject var model: AppModel
 
@@ -15,16 +17,18 @@ struct SidebarView: View {
                     ForEach(model.threads) { t in threadRow(t) }
                     TextLink(title: "＋ 新しい会話", size: 11.5) { model.newThread() }
                         .padding(.leading, 18).padding(.top, 4).padding(.bottom, 6)
-                    let list = model.sortedTantos
-                    let g = { (t: Tanto, s: TantoState) in TaskRules.group(s, runningTasks: model.runningTaskCount(t.id)) }
-                    group("確認待ち", list.filter { g($0.0, $0.1) == 0 })
-                    group("動いている", list.filter { g($0.0, $0.1) == 1 })
-                    group("そのほか", list.filter { g($0.0, $0.1) == 2 })
+                    let sections = model.sections
+                    ForEach(sections, id: \.folder) { sec in section(sec, hasFolders: sections.contains { $0.folder != nil }) }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .contextMenu { Button("新しいフォルダ…") { model.askNewFolder() } }
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: 6) {
-                TextLink(title: "＋ 担当を足す", size: 11) { model.askNewTanto() }
+                HStack(spacing: 12) {
+                    TextLink(title: "＋ 担当を足す", size: 11) { model.askNewTanto() }
+                    TextLink(title: "＋ フォルダ", size: 11) { model.askNewFolder() }
+                }
                 Text(String(format: "今日 $%.2f（API 換算の目安）", model.usageToday))
                     .font(Theme.font(11)).foregroundStyle(Color(hex: 0x777777))
             }.padding(6)
@@ -90,23 +94,101 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func group(_ label: String, _ items: [(Tanto, TantoState)]) -> some View {
-        if !items.isEmpty {
-            Text(label).font(Theme.font(10.5, .bold)).foregroundStyle(Theme.gray)
-                .padding(.horizontal, 6).padding(.top, 12).padding(.bottom, 4)
-            ForEach(items, id: \.0.id) { (t, st) in
-                let selected = model.selection == .tanto(t.id)
-                Button { model.selection = .tanto(t.id) } label: {
-                    HStack {
-                        Text(t.name).font(Theme.font(13)).foregroundStyle(Theme.text).lineLimit(1)
-                        Spacer(minLength: 4)
-                        BadgeView(badge: TaskRules.tantoBadge(st, runningTasks: model.runningTaskCount(t.id), now: model.now))
+    private func section(_ sec: TantoSection, hasFolders: Bool) -> some View {
+        if let f = sec.folder {
+            folderHeader(f, sec)
+            if !model.isCollapsed(f) {
+                if sec.tantos.isEmpty {
+                    Text("（空のフォルダ）").font(Theme.font(11)).foregroundStyle(Theme.gray2)
+                        .padding(.leading, 26).padding(.vertical, 4)
+                }
+                ForEach(sec.tantos) { t in tantoRow(t, indent: 12) }
+            }
+        } else {
+            if hasFolders {
+                Text("フォルダの外").font(Theme.font(10.5, .bold)).foregroundStyle(Theme.gray)
+                    .padding(.horizontal, 6).padding(.top, 12).padding(.bottom, 4)
+            } else {
+                Spacer().frame(height: 8)
+            }
+            ForEach(sec.tantos) { t in tantoRow(t, indent: 0) }
+        }
+    }
+
+    /// フォルダの見出し（▾／▸ でたたむ）。たたんでいるときは中の確認待ち・動いているの数
+    private func folderHeader(_ f: String, _ sec: TantoSection) -> some View {
+        let collapsed = model.isCollapsed(f)
+        let c = model.counts(sec)
+        return Button { model.toggleFolder(f) } label: {
+            HStack(spacing: 5) {
+                Text(collapsed ? "▸" : "▾").font(Theme.font(10)).foregroundStyle(Theme.gray)
+                    .frame(width: 10, alignment: .center)
+                Text(f).font(Theme.font(12, .bold)).foregroundStyle(Color(hex: 0x555555)).lineLimit(1).truncationMode(.tail)
+                    .layoutPriority(1)
+                Spacer(minLength: 4)
+                if collapsed {
+                    if c.waiting > 0 { miniBadge("確認待ち \(c.waiting)", .wait) }
+                    if c.running > 0 { miniBadge("動いている \(c.running)", .run) }
+                    if c.isEmpty {
+                        Text("\(sec.tantos.count)").font(Theme.font(10)).foregroundStyle(Theme.gray2)
                     }
-                    .padding(.horizontal, 8).padding(.vertical, 7)
-                    .hoverRow(selected: selected)
-                }.buttonStyle(.plain)
-                ForEach(model.visibleTasks(t.id), id: \.0.key) { (r, p) in taskRow(r, p) }
+                }
+            }
+            .padding(.horizontal, 6).padding(.vertical, 5)
+            .hoverRow(selected: false, radius: 6)
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 8)
+        .help(collapsed ? "開く" : "たたむ")
+        .contextMenu {
+            Button("名前を変える…") { model.askRenameFolder(f) }
+            Button("フォルダを消す…") { model.confirmDeleteFolder(f) }
+            Divider()
+            Button("新しいフォルダ…") { model.askNewFolder() }
+        }
+    }
+
+    /// たたんだ見出しの小さな数（バッジと同じ色で一回り小さく）
+    private func miniBadge(_ text: String, _ kind: Badge.Kind) -> some View {
+        let c = Theme.badgeColors(kind)
+        return Text(text).font(Theme.font(9, .semibold)).lineLimit(1).fixedSize()
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .foregroundStyle(c.fg).background(Capsule().fill(c.bg))
+    }
+
+    @ViewBuilder
+    private func tantoRow(_ t: Tanto, indent: CGFloat) -> some View {
+        let selected = model.selection == .tanto(t.id)
+        let st = model.state(t.id)
+        Button { model.selection = .tanto(t.id) } label: {
+            HStack {
+                Text(t.name).font(Theme.font(13)).foregroundStyle(Theme.text).lineLimit(1)
+                Spacer(minLength: 4)
+                BadgeView(badge: TaskRules.tantoBadge(st, runningTasks: model.runningTaskCount(t.id), now: model.now))
+            }
+            .padding(.horizontal, 8).padding(.vertical, 7)
+            .hoverRow(selected: selected)
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, indent)
+        .contextMenu { tantoMenu(t) }
+        ForEach(model.visibleTasks(t.id), id: \.0.key) { (r, p) in taskRow(r, p).padding(.leading, indent) }
+    }
+
+    @ViewBuilder
+    private func tantoMenu(_ t: Tanto) -> some View {
+        let current = FolderRules.normalize(t.folder)
+        let others = model.folderNames.filter { $0 != current }
+        Menu("フォルダへ移す") {
+            ForEach(others, id: \.self) { f in Button(f) { model.moveTanto(t.id, to: f) } }
+            if !others.isEmpty { Divider() }
+            Button("新しいフォルダ…") { model.askNewFolder(moving: t.id) }
+            if current != nil {
+                Divider()
+                Button("フォルダから出す") { model.moveTanto(t.id, to: nil) }
             }
         }
+        Divider()
+        Button("担当を外す…") { model.confirmRemoveTanto(t.id) }
     }
 }

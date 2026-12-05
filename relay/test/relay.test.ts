@@ -80,6 +80,21 @@ describe("状態と会話", () => {
     expect((await body(await call("GET", "/phone/conv/za"))).items).toEqual([]);
   });
 
+  it("フォルダを載せて写し、iPhone は並び順のまま folder を読む（無ければ null）", async () => {
+    const list = [
+      { id: "niwa", name: "庭", status: "waiting", tasks: 0, folder: "外回り" },
+      { id: "ido", name: "井戸", status: "idle", tasks: 0, folder: "外回り" },
+      { id: "kura", name: "蔵", status: "running", tasks: 0 },
+    ];
+    expect((await call("PUT", "/mac/state", { body: { tantos: list } })).status).toBe(200);
+    const s = await body(await call("GET", "/phone/state"));
+    expect(s.tantos.map((t: any) => [t.id, t.folder])).toEqual([["niwa", "外回り"], ["ido", "外回り"], ["kura", null]]);
+    // フォルダから出したら null に戻る
+    await call("PUT", "/mac/state", { body: { tantos: [{ ...list[0], folder: null }] } });
+    expect((await body(await call("GET", "/phone/state"))).tantos[0].folder).toBeNull();
+    expect((await call("PUT", "/mac/state", { body: { tantos: [{ ...list[0], folder: 3 }] } })).status).toBe(400);
+  });
+
   it("形の違う一覧は 400", async () => {
     expect((await call("PUT", "/mac/state", { body: { tantos: [{ id: "a b", name: "x", status: "idle" }] } })).status).toBe(400);
     expect((await call("PUT", "/mac/state", { body: { tantos: [{ id: "a", name: "x", status: "??" }] } })).status).toBe(400);

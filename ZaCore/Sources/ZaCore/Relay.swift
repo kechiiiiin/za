@@ -49,11 +49,14 @@ public struct RelayTanto: Codable, Equatable {
     public var preview: String
     /// 動いているタスクの数
     public var tasks: Int
+    /// 左の一覧のフォルダ（無ければフォルダの外）。一覧はフォルダの並び順に並べて送る（iPhone は出てくる順にまとめる）
+    public var folder: String?
 
-    enum CodingKeys: String, CodingKey { case id, name, status, statusAt = "status_at", preview, tasks }
+    enum CodingKeys: String, CodingKey { case id, name, status, statusAt = "status_at", preview, tasks, folder }
 
-    public init(id: String, name: String, status: String, statusAt: String?, preview: String, tasks: Int) {
+    public init(id: String, name: String, status: String, statusAt: String?, preview: String, tasks: Int, folder: String? = nil) {
         self.id = id; self.name = name; self.status = status; self.statusAt = statusAt; self.preview = preview; self.tasks = tasks
+        self.folder = folder
     }
 }
 
@@ -111,7 +114,7 @@ public enum RelayMirror {
         default: at = nil
         }
         return RelayTanto(id: t.id, name: t.name, status: state.code, statusAt: at.map(ZaTime.format),
-                          preview: preview(transcript), tasks: runningTasks)
+                          preview: preview(transcript), tasks: runningTasks, folder: FolderRules.normalize(t.folder))
     }
 
     /// 最後の一言: 指示役の最後の言葉の、最後の空でない行（長ければ切る）

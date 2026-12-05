@@ -115,7 +115,7 @@ export async function handle(req: Request, env: Env, now: Date = new Date()): Pr
 
 // ---------------- Mac ----------------
 
-type TantoIn = { id: string; name: string; status: string; status_at?: string | null; preview?: string; tasks?: number };
+type TantoIn = { id: string; name: string; status: string; status_at?: string | null; preview?: string; tasks?: number; folder?: string | null };
 const STATUSES = new Set(["idle", "running", "waiting", "done", "interrupted"]);
 
 async function putState(req: Request, db: RelayDB, now: Date) {
@@ -124,6 +124,7 @@ async function putState(req: Request, db: RelayDB, now: Date) {
   if (!Array.isArray(list) || list.length > MAX_TANTO) return bad("tantos がありません");
   for (const t of list) {
     if (!t || !ID.test(t.id ?? "") || !isStr(t.name, 200) || !STATUSES.has(t.status)) return bad("担当の形が違います");
+    if (t.folder != null && (typeof t.folder !== "string" || t.folder.length > 200)) return bad("フォルダの形が違います");
   }
   const at = iso(now);
   const stmts: Stmt[] = [];
@@ -139,11 +140,13 @@ async function putState(req: Request, db: RelayDB, now: Date) {
   }
   list.forEach((t, i) => {
     stmts.push(db.prepare(
-      `INSERT INTO tanto (id, name, status, status_at, preview, tasks, ord, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO tanto (id, name, status, status_at, preview, tasks, ord, updated_at, folder) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET name = excluded.name, status = excluded.status, status_at = excluded.status_at,
-         preview = excluded.preview, tasks = excluded.tasks, ord = excluded.ord, updated_at = excluded.updated_at`,
+         preview = excluded.preview, tasks = excluded.tasks, ord = excluded.ord, updated_at = excluded.updated_at,
+         folder = excluded.folder`,
     ).bind(t.id, t.name, t.status, t.status_at ?? null, String(t.preview ?? "").slice(0, 500),
-      Number.isFinite(t.tasks) ? Math.max(0, Math.floor(t.tasks as number)) : 0, i, at));
+      Number.isFinite(t.tasks) ? Math.max(0, Math.floor(t.tasks as number)) : 0, i, at,
+      typeof t.folder === "string" && t.folder.trim() ? t.folder.trim() : null));
   });
   await db.batch(stmts);
   return json({ ok: true, count: list.length });
@@ -229,7 +232,7 @@ async function getAttachment(db: RelayDB, id: string) {
 
 async function phoneState(db: RelayDB, now: Date) {
   const { results } = await db.prepare(
-    "SELECT id, name, status, status_at, preview, tasks, updated_at FROM tanto ORDER BY ord, id",
+    "SELECT id, name, status, status_at, preview, tasks, folder, updated_at FROM tanto ORDER BY ord, id",
   ).all();
   const seen = await db.prepare("SELECT at FROM mac_seen WHERE id = 1").first<{ at: string }>();
   return json({ tantos: results, mac_seen: seen?.at ?? null, now: iso(now) });

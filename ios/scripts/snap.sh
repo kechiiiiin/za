@@ -14,7 +14,7 @@ xcrun simctl install "$SIM" "$APP"
 # 起動直後はシステムの知らせ（初回の案内など）が上に重なるので、少し待ってから撮る
 sleep 8
 rc=0
-for scene in conv working photos list; do
+for scene in conv working photos list folders; do
   xcrun simctl launch --terminate-running-process "$SIM" "$BUNDLE" -zaDemo "$scene" > /dev/null || rc=1
   sleep 4
   xcrun simctl io "$SIM" screenshot "$OUT/$scene.png" > /dev/null 2>&1 || rc=1

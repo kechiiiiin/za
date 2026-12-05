@@ -2,7 +2,7 @@
 #
 #   make unit      画面に依らない決まり（App/Core）を Mac で直接 swift test（シミュレータを起こさない・数秒）
 #   make build     シミュレータ向けにビルド（Team ID 不要・アドホック署名）
-#   make snap      擬似データ（App/Demo.swift）で一覧と会話を build/snap/list.png・conv.png・working.png・photos.png に撮る。撮ったらシミュレータを止める
+#   make snap      擬似データ（App/Demo.swift）で一覧と会話を build/snap/list.png・folders.png・conv.png・working.png・photos.png に撮る。撮ったらシミュレータを止める
 #   make down      シミュレータを止める
 #   make icon      アイコンを描き直す（scripts/gen-icon.swift）
 #   make archive   TestFlight 向けアーカイブ（既定は Beta＝最適化なし）。~/.config/za/relay.json の url・phoneToken から

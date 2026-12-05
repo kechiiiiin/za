@@ -25,6 +25,7 @@ struct RootView: View {
             }
             .overlay { if memo.paletteOpen { PaletteView(memo: memo) } }
             .overlay { if let a = model.ask { AskView(request: a) { model.ask = nil } } }
+            .overlay { if let c = model.confirm { ConfirmView(request: c) { model.confirm = nil } } }
         }
         .background(Theme.bg)
         .environment(\.colorScheme, .light)
@@ -188,12 +189,50 @@ struct AskView: View {
             .background(RoundedRectangle(cornerRadius: 12).fill(Color.white).shadow(color: .black.opacity(0.3), radius: 20, y: 14))
             .padding(.top, 120)
         }
-        .onAppear { DispatchQueue.main.async { focused = true } }
+        .onAppear { value = request.initial; DispatchQueue.main.async { focused = true } }
     }
 
     private func done() {
         let v = value.trimmingCharacters(in: .whitespaces)
         close()
         if !v.isEmpty { request.done(v) }
+    }
+}
+
+/// 確かめの小窓（担当を外す・フォルダを消す）。Enter で決める・Esc でやめる
+struct ConfirmView: View {
+    let request: ConfirmRequest
+    let close: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.opacity(0.18).ignoresSafeArea().onTapGesture(perform: close)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(request.title).font(Theme.font(14, .bold)).foregroundStyle(Theme.text)
+                Text(request.message).font(Theme.font(13)).foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button(action: close) {
+                        Text("やめる").font(Theme.font(13)).foregroundStyle(Theme.text)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(hex: 0xcccccc)))
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    Button(action: { close(); request.done() }) {
+                        Text(request.okTitle).font(Theme.font(13)).foregroundStyle(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.accent))
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.defaultAction)
+                }.padding(.top, 4)
+            }
+            .padding(14)
+            .frame(width: 420)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color.white).shadow(color: .black.opacity(0.3), radius: 20, y: 14))
+            .padding(.top, 120)
+        }
     }
 }

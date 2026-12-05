@@ -9,23 +9,48 @@ public struct PhoneBadge: Equatable {
     public init(_ text: String, _ kind: BadgeKind) { self.text = text; self.kind = kind }
 }
 
+/// 一覧の1区切り（フォルダ1つ、またはフォルダの外）
+public struct PhoneSection: Equatable {
+    /// nil ＝ フォルダの外
+    public var folder: String?
+    public var tantos: [PhoneTanto]
+    public init(folder: String?, tantos: [PhoneTanto]) { self.folder = folder; self.tantos = tantos }
+}
+
 public enum TantoRules {
-    /// 一覧の群: 0 確認待ち・1 動いている（指示役が走っている・動いているタスクがある）・2 そのほか（Mac と同じ）
+    /// 担当の群: 0 確認待ち・1 動いている（指示役が走っている・動いているタスクがある）・2 そのほか（Mac と同じ）。
+    /// たたんだフォルダの見出しの数に使う
     public static func group(_ t: PhoneTanto) -> Int {
         if t.status == "waiting" { return 0 }
         if t.status == "running" || t.tasks > 0 { return 1 }
         return 2
     }
 
-    public static let groupTitles = ["確認待ち", "動いている", "そのほか"]
-
-    /// 群ごとに並べる（中は Mac の tanto.json の順）
-    public static func grouped(_ list: [PhoneTanto]) -> [(title: String, tantos: [PhoneTanto])] {
-        (0..<3).compactMap { g in
-            let xs = list.filter { group($0) == g }
-            return xs.isEmpty ? nil : (groupTitles[g], xs)
-        }
+    /// フォルダの名前（前後の空白を落とし、空なら nil）
+    public static func folder(_ t: PhoneTanto) -> String? {
+        guard let f = t.folder?.trimmingCharacters(in: .whitespacesAndNewlines), !f.isEmpty else { return nil }
+        return f
     }
+
+    /// フォルダごとに並べる（Mac と同じ: フォルダは出てくる順＝Mac のフォルダの並び順・中は届いた順・フォルダの外は最後）。
+    /// 空のフォルダは届かないので出ない
+    public static func sections(_ list: [PhoneTanto]) -> [PhoneSection] {
+        var order: [String] = []
+        for t in list { if let f = folder(t), !order.contains(f) { order.append(f) } }
+        var out = order.map { f in PhoneSection(folder: f, tantos: list.filter { folder($0) == f }) }
+        let outside = list.filter { folder($0) == nil }
+        if !outside.isEmpty { out.append(PhoneSection(folder: nil, tantos: outside)) }
+        return out
+    }
+
+    /// たたんだフォルダの見出しに出す数（確認待ち・動いている）
+    public static func counts(_ list: [PhoneTanto]) -> (waiting: Int, running: Int) {
+        (list.filter { group($0) == 0 }.count, list.filter { group($0) == 1 }.count)
+    }
+
+    /// たたんだフォルダの覚え方（UserDefaults に改行区切りで）
+    public static func decodeFolds(_ s: String) -> Set<String> { Set(s.split(separator: "\n").map(String.init)) }
+    public static func encodeFolds(_ set: Set<String>) -> String { set.sorted().joined(separator: "\n") }
 
     /// 一覧のバッジ。header: 会話の見出しの小さな状態
     public static func badge(_ t: PhoneTanto, now: Date) -> PhoneBadge {

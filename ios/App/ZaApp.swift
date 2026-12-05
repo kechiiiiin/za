@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 座（iPhone）。Mac の座の担当に依頼を出す。つなぎ先と合言葉は archive のときに Secrets.xcconfig から Info.plist へ入る。
 ///
-/// 起動の引数（make snap）: -zaDemo list|conv|working|photos  擬似データで一覧／会話／作業中の会話／写真つきの依頼を開く（中継へはつながない）
+/// 起動の引数（make snap）: -zaDemo list|folders|conv|working|photos  擬似データで一覧／フォルダをたたんだ一覧／会話／作業中の会話／写真つきの依頼を開く（中継へはつながない）
 @main
 struct ZaApp: App {
     @StateObject private var store: Store
@@ -13,7 +13,7 @@ struct ZaApp: App {
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "-zaDemo"), i + 1 < args.count {
             let scene = args[i + 1]
-            _store = StateObject(wrappedValue: Demo.store(photos: scene == "photos"))
+            _store = StateObject(wrappedValue: Demo.store(photos: scene == "photos", folded: scene == "folders"))
             _path = State(initialValue: scene == "conv" || scene == "photos" ? [Demo.openID] : scene == "working" ? [Demo.workingID] : [])
         } else {
             let info = Bundle.main.infoDictionary ?? [:]

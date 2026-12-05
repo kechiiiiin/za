@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// ① 担当の一覧（確認待ち／動いている／そのほか）。上に Mac とのつながり
+/// ① 担当の一覧（Mac と同じフォルダごと・フォルダの外は最後）。状態は各担当のバッジ。
+/// フォルダは ▾／▸ でたためて、たたんだ見出しに確認待ち・動いているの数。上に Mac とのつながり
 struct ListScreen: View {
     @ObservedObject var store: Store
 
@@ -20,18 +21,21 @@ struct ListScreen: View {
                 }
                 TimelineView(.periodic(from: .now, by: 30)) { ctx in
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(TantoRules.grouped(store.tantos), id: \.title) { g in
-                            Text(g.title).font(.system(size: 13)).foregroundStyle(Theme.gray)
-                                .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 6)
-                            VStack(spacing: 0) {
-                                ForEach(Array(g.tantos.enumerated()), id: \.element.id) { i, t in
-                                    if i > 0 { Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, 16) }
-                                    NavigationLink(value: t.id) { row(t, now: store.demo ? Date() : ctx.date) }
-                                        .buttonStyle(.plain)
+                        let sections = TantoRules.sections(store.tantos)
+                        ForEach(sections, id: \.folder) { sec in
+                            let collapsed = sec.folder.map { store.collapsedFolders.contains($0) } ?? false
+                            header(sec, collapsed: collapsed, hasFolders: sections.contains { $0.folder != nil })
+                            if !collapsed {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(sec.tantos.enumerated()), id: \.element.id) { i, t in
+                                        if i > 0 { Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, 16) }
+                                        NavigationLink(value: t.id) { row(t, now: store.demo ? Date() : ctx.date) }
+                                            .buttonStyle(.plain)
+                                    }
                                 }
+                                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card))
+                                .padding(.horizontal, 14)
                             }
-                            .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card))
-                            .padding(.horizontal, 14)
                         }
                     }
                 }
@@ -45,6 +49,38 @@ struct ListScreen: View {
         .background(Theme.bg)
         .navigationTitle("座")
         .refreshable { await store.refresh() }
+    }
+
+    /// フォルダの見出し（押すとたたむ／開く）。フォルダの外は「フォルダの外」（フォルダが1つも無ければ出さない）
+    @ViewBuilder
+    private func header(_ sec: PhoneSection, collapsed: Bool, hasFolders: Bool) -> some View {
+        if let f = sec.folder {
+            Button { withAnimation(.easeOut(duration: 0.15)) { store.toggleFolder(f) } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.gray).frame(width: 14)
+                    Text(f).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(hex: 0x555555))
+                        .lineLimit(1).layoutPriority(1)
+                    Spacer(minLength: 4)
+                    if collapsed {
+                        let c = TantoRules.counts(sec.tantos)
+                        if c.waiting > 0 { BadgeView(badge: PhoneBadge("確認待ち \(c.waiting)", .wait)) }
+                        if c.running > 0 { BadgeView(badge: PhoneBadge("動いている \(c.running)", .run)) }
+                        if c.waiting == 0 && c.running == 0 {
+                            Text("\(sec.tantos.count)").font(.system(size: 12)).foregroundStyle(Theme.gray2)
+                        }
+                    }
+                }
+                .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else if hasFolders {
+            Text("フォルダの外").font(.system(size: 13)).foregroundStyle(Theme.gray)
+                .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 6)
+        } else {
+            Spacer().frame(height: 12)
+        }
     }
 
     private func row(_ t: PhoneTanto, now: Date) -> some View {

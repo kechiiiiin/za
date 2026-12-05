@@ -91,7 +91,18 @@ final class SnapRunner {
             // 左の一覧は「動いている」・会話の末尾に「作業者が動いています · 最後の動き 1分前 · DaVinci を操作」
             s.model.selection = .tanto("radio")
         },
+        Scene(name: "folders") { s in
+            // フォルダ2つ（アプリはたたんで、見出しに確認待ち 1・動いている 2）とフォルダの外の担当（スライド）
+            s.model.collapsedFolders = ["アプリ"]
+            s.model.selection = .tanto("radio")
+        },
+        Scene(name: "remove-confirm") { s in
+            // 右クリック →「担当を外す…」の確かめ
+            s.model.confirmRemoveTanto("slide")
+        },
         Scene(name: "flash") { s in
+            s.model.confirm = nil
+            s.model.collapsedFolders = []
             s.memo.closePalette()
             s.memo.flashLines = [8]
             s.memo.toast = "かけら帳担当が書き足しました"
@@ -131,7 +142,7 @@ final class SnapRunner {
         let alive = Set(aliveText.split(whereSeparator: \.isNewline).map(String.init))
         let now = SnapRunner.fixedNow
         model = AppModel(config: config, store: ConfigStore(dir: configDir), clock: { now },
-                         aliveOverride: { alive.contains($0) }, runnerPath: "/usr/bin/false")
+                         aliveOverride: { alive.contains($0) }, runnerPath: "/usr/bin/false", foldDefaults: nil)
         memo = MemoModel(vault: Vault(root: config.vaultURL), newPageFolder: "me", stateURL: nil)
         for p in ["me/思いつき.md", "hestia/いま.md", "hestia/projects/かけら帳・引き継ぎ.md"] { memo.open(p) }
         memo.expanded = ["me", "hestia"]

@@ -39,7 +39,18 @@ struct AskRequest: Identifiable {
     let id = UUID()
     let label: String
     let okTitle: String
+    /// 欄に最初から入れておく文字（名前を変えるとき）
+    var initial: String = ""
     let done: (String) -> Void
+}
+
+/// 確かめの小窓（担当を外す・フォルダを消す）
+struct ConfirmRequest: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+    let okTitle: String
+    let done: () -> Void
 }
 
 @MainActor
@@ -54,6 +65,9 @@ final class AppModel: ObservableObject {
     let clock: () -> Date
     let aliveOverride: ((String) -> Bool)?
     let runnerPath: String
+    /// たたんだフォルダを覚える先（make snap では nil ＝覚えない）
+    let foldDefaults: UserDefaults?
+    static let foldKey = "collapsedFolders"
 
     @Published var tantos: [Tanto] = []
     @Published var threads: [HestiaThread] = []
@@ -67,6 +81,11 @@ final class AppModel: ObservableObject {
     @Published var drafts: [String: String] = [:]
     @Published var attachments: [String: [URL]] = [:]
     @Published var ask: AskRequest?
+    @Published var confirm: ConfirmRequest?
+    /// フォルダの並び（folders.json。tanto.json にだけ出てくるフォルダは sections が後ろに足す）
+    @Published var folders: [String] = []
+    /// たたんでいるフォルダ（UserDefaults に覚える）
+    @Published var collapsedFolders: Set<String> = []
     @Published var notice: String?
     /// 送った直後、runner が za-request を書くまでの仮の吹き出し（現れたら消える。二重に出さない）
     @Published var pendingRequest: [String: String] = [:]
@@ -92,7 +111,7 @@ final class AppModel: ObservableObject {
     private(set) var relay: RelaySync?
 
     init(config: ZaConfig, store: ConfigStore, clock: @escaping () -> Date = Date.init,
-         aliveOverride: ((String) -> Bool)? = nil, runnerPath: String) {
+         aliveOverride: ((String) -> Bool)? = nil, runnerPath: String, foldDefaults: UserDefaults? = .standard) {
         self.config = config
         self.store = store
         self.queue = RequestQueue(dir: store.queueDir)
@@ -103,6 +122,8 @@ final class AppModel: ObservableObject {
         self.clock = clock
         self.aliveOverride = aliveOverride
         self.runnerPath = runnerPath
+        self.foldDefaults = foldDefaults
+        self.collapsedFolders = Set(foldDefaults?.stringArray(forKey: Self.foldKey) ?? [])
         self.now = clock()
         self.selection = .tanto("")
         reloadTantos()
@@ -153,7 +174,8 @@ final class AppModel: ObservableObject {
     /// 中継に写すもの: 担当だけ（ヘスティア本人の会話・タスクの会話は写さない）
     func relaySnapshot() -> RelaySync.Snapshot {
         var convs: [String: [RelayItem]] = [:]
-        let list = tantos.map { t -> RelayTanto in
+        // フォルダの並び順に並べて送る（iPhone は出てくる順にフォルダをまとめる）
+        let list = sections.flatMap(\.tantos).map { t -> RelayTanto in
             let tr = transcript(t.id)
             convs[t.id] = RelayMirror.items(tr, now: now, pidAlive: alive(t.id))
             return RelayMirror.tanto(t, state: state(t.id), runningTasks: runningTaskCount(t.id), transcript: tr)
@@ -243,6 +265,8 @@ final class AppModel: ObservableObject {
 
     func reloadTantos() {
         let mtime = (try? FileManager.default.attributesOfItem(atPath: store.tantoURL.path))?[.modificationDate] as? Date
+        let f = store.loadFolders()
+        if f != folders { folders = f }
         guard mtime != tantoMtime || tantos.isEmpty else { return }
         tantoMtime = mtime
         if let list = try? store.loadTanto() { tantos = list }
@@ -393,14 +417,112 @@ final class AppModel: ObservableObject {
     var isTask: Bool { if case .task = selection { return true } else { return false } }
     var currentThread: HestiaThread? { if case .hestia(let k) = selection { return threads.first { $0.key == k } } else { return nil } }
 
-    var sortedTantos: [(Tanto, TantoState)] {
-        tantos.map { ($0, state($0.id)) }
-            .enumerated()
-            .sorted { a, b in
-                let ga = TaskRules.group(a.element.1, runningTasks: runningTaskCount(a.element.0.id))
-                let gb = TaskRules.group(b.element.1, runningTasks: runningTaskCount(b.element.0.id))
-                return ga != gb ? ga < gb : a.offset < b.offset
-            }.map(\.element)
+    // MARK: - フォルダ（1段）
+
+    /// 左の一覧: フォルダごと（folders.json の順・空のフォルダも）→ フォルダの外。中は tanto.json の順
+    var sections: [TantoSection] { FolderRules.sections(tantos, folders: folders) }
+    /// 名前のついたフォルダ（並び順）
+    var folderNames: [String] { FolderRules.order(tantos: tantos, folders: folders) }
+
+    /// 担当の群（0 確認待ち・1 動いている・2 そのほか）。バッジとたたんだ見出しの数に使う
+    func group(_ t: Tanto) -> Int { TaskRules.group(state(t.id), runningTasks: runningTaskCount(t.id)) }
+
+    /// たたんだフォルダの見出しに出す数
+    func counts(_ s: TantoSection) -> FolderRules.Counts { FolderRules.counts(s.tantos.map { group($0) }) }
+
+    func isCollapsed(_ folder: String) -> Bool { collapsedFolders.contains(folder) }
+
+    func toggleFolder(_ folder: String) {
+        if collapsedFolders.contains(folder) { collapsedFolders.remove(folder) } else { collapsedFolders.insert(folder) }
+        saveFolds()
+    }
+
+    private func saveFolds() {
+        foldDefaults?.set(collapsedFolders.sorted(), forKey: Self.foldKey)
+    }
+
+    /// tanto.json・folders.json を書き換えた後に読み直す
+    private func reloadAfterEdit() {
+        tantoMtime = nil
+        reloadTantos()
+        revision += 1
+    }
+
+    private func edit(_ what: String, _ body: () throws -> Void) {
+        do { try body() } catch let e as TantoEditError { notice = e.description } catch { notice = "\(what): \(error)" }
+        reloadAfterEdit()
+    }
+
+    /// 新しいフォルダ…（moving を渡すと、作ったフォルダへその担当を移す）
+    func askNewFolder(moving tantoID: String? = nil) {
+        ask = AskRequest(label: "新しいフォルダの名前（例：アプリ、ポッドキャスト）", okTitle: "作る") { [weak self] name in
+            guard let self else { return }
+            if let why = FolderRules.problem(name, existing: self.folderNames) { self.notice = why; return }
+            self.edit("フォルダを作れませんでした") {
+                if let tantoID { try self.store.setFolder(tantoID: tantoID, folder: name) }
+                else { try self.store.createFolder(name) }
+            }
+        }
+    }
+
+    /// フォルダへ移す（nil でフォルダから出す）
+    func moveTanto(_ id: String, to folder: String?) {
+        edit("フォルダへ移せませんでした") { try store.setFolder(tantoID: id, folder: folder) }
+    }
+
+    func askRenameFolder(_ old: String) {
+        ask = AskRequest(label: "フォルダ「\(old)」の新しい名前", okTitle: "変える", initial: old) { [weak self] name in
+            guard let self, FolderRules.normalize(name) != old else { return }
+            self.edit("名前を変えられませんでした") { try self.store.renameFolder(old, to: name) }
+            if let n = FolderRules.normalize(name), self.collapsedFolders.remove(old) != nil {
+                self.collapsedFolders.insert(n); self.saveFolds()
+            }
+        }
+    }
+
+    func confirmDeleteFolder(_ name: String) {
+        let n = tantos.filter { FolderRules.normalize($0.folder) == name }.count
+        confirm = ConfirmRequest(
+            title: "フォルダ「\(name)」を消します",
+            message: n == 0 ? "空のフォルダです。" : "中の担当（\(n)）はフォルダの外へ出ます。担当は消えません。",
+            okTitle: "消す") { [weak self] in
+                guard let self else { return }
+                self.edit("フォルダを消せませんでした") { try self.store.deleteFolder(name) }
+                if self.collapsedFolders.remove(name) != nil { self.saveFolds() }
+            }
+    }
+
+    // MARK: - 担当を外す
+
+    /// 走っている（runner の pid が生きている・起こしたばかり・動いているタスクがある）担当は外さない
+    func isBusyForRemoval(_ id: String) -> Bool {
+        isAlive(id) || state(id).isRunning || runningTaskCount(id) > 0
+    }
+
+    func confirmRemoveTanto(_ id: String) {
+        guard let t = tantos.first(where: { $0.id == id }) else { return }
+        if isBusyForRemoval(id) { notice = TantoEditError.running(t.name).description; return }
+        confirm = ConfirmRequest(
+            title: "担当を外す",
+            message: "「\(t.name)」を一覧から外します。会話の記録と引き継ぎページは残ります。",
+            okTitle: "外す") { [weak self] in self?.removeTanto(id) }
+    }
+
+    /// tanto.json から外すだけ（jsonl・pid・タスク・引き継ぎページは消さない）
+    func removeTanto(_ id: String) {
+        let busy = isBusyForRemoval(id)   // 確かめている間に走り出したかもしれないので、もう一度見る
+        var removed = false
+        edit("担当を外せませんでした") { try store.removeTanto(id: id, busy: busy); removed = true }
+        guard removed else { return }
+        let gone: Bool = {
+            switch selection {
+            case .tanto(let k): return k == id
+            case .task(let k): return taskRecord(k)?.parent == id
+            case .hestia: return false
+            }
+        }()
+        if gone { selection = tantos.first.map { .tanto($0.id) } ?? .hestia(threads.first?.key ?? "") }
+        reloadTasks()
     }
 
     // MARK: - 依頼

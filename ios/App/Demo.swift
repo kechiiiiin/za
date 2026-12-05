@@ -8,16 +8,20 @@ enum Demo {
 
     /// photos: 写真を2枚選んだ入力欄と、写真つきで送った依頼の吹き出し（make snap の photos.png）
     @MainActor
-    static func store(photos: Bool = false) -> Store {
+    /// folded: 一覧で「アプリ」をたたんだ場面（make snap の list-folded.png）
+    static func store(photos: Bool = false, folded: Bool = false) -> Store {
         let s = Store(api: nil, demo: true)
         let now = Date()
         func ago(_ sec: TimeInterval) -> String { ISO.format(now.addingTimeInterval(-sec)) }
         s.tantos = [
-            PhoneTanto(id: "kakera-cho", name: "かけら帳", status: "waiting", preview: "【確認待ち】写真の枠は灰色と白どちらにしますか"),
-            PhoneTanto(id: "za", name: "座", status: "running", statusAt: ago(180), preview: "タスク #4 にしましたわ（文字の大きさ）", tasks: 1),
-            PhoneTanto(id: "radio", name: "いつまじラジオ", status: "running", statusAt: ago(60 * 14), preview: "書き出しは作業者に任せましたわ。終わったらお知らせしますね。"),
-            PhoneTanto(id: "tayori", name: "便り", status: "idle", preview: "見出しの大きさを揃えましたわ"),
+            PhoneTanto(id: "kakera-cho", name: "かけら帳", status: "waiting", preview: "【確認待ち】写真の枠は灰色と白どちらにしますか", folder: "アプリ"),
+            PhoneTanto(id: "za", name: "座", status: "running", statusAt: ago(180), preview: "タスク #4 にしましたわ（文字の大きさ）", tasks: 1, folder: "アプリ"),
+            PhoneTanto(id: "tayori", name: "便り", status: "idle", preview: "見出しの大きさを揃えましたわ", folder: "アプリ"),
+            PhoneTanto(id: "radio", name: "いつまじラジオ", status: "running", statusAt: ago(60 * 14), preview: "書き出しは作業者に任せましたわ。終わったらお知らせしますね。", folder: "ポッドキャスト"),
+            PhoneTanto(id: "podcast", name: "ポッドキャスト編集", status: "done", statusAt: ago(60 * 40), preview: "書き出しましたわ", folder: "ポッドキャスト"),
+            PhoneTanto(id: "slide", name: "スライド", status: "idle", preview: "下書きを10枚にしましたわ"),
         ]
+        if folded { s.collapsedFolders = ["アプリ"] }
         s.serverNow = ago(0)
         s.macSeen = ago(8)
         s.convs[openID] = [

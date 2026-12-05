@@ -6,18 +6,42 @@ import UniformTypeIdentifiers
 final class RulesTests: XCTestCase {
     let now = ISO.parse("2026-12-05T07:40:00Z")!
 
-    func testGroupsLikeMac() {
+    func testSectionsByFolderLikeMac() {
         let list = [
-            PhoneTanto(id: "a", name: "甲", status: "idle"),
-            PhoneTanto(id: "b", name: "乙", status: "waiting"),
-            PhoneTanto(id: "c", name: "丙", status: "idle", tasks: 1),
+            PhoneTanto(id: "a", name: "甲", status: "idle", folder: "畑"),
+            PhoneTanto(id: "b", name: "乙", status: "waiting", folder: "畑"),
+            PhoneTanto(id: "c", name: "丙", status: "idle", tasks: 1, folder: "台所"),
             PhoneTanto(id: "d", name: "丁", status: "running"),
-            PhoneTanto(id: "e", name: "戊", status: "done"),
+            PhoneTanto(id: "e", name: "戊", status: "done", folder: " "),
         ]
-        let g = TantoRules.grouped(list)
-        XCTAssertEqual(g.map(\.title), ["確認待ち", "動いている", "そのほか"])
-        XCTAssertEqual(g.map { $0.tantos.map(\.id) }, [["b"], ["c", "d"], ["a", "e"]], "中は Mac の順")
-        XCTAssertEqual(TantoRules.grouped([list[0]]).map(\.title), ["そのほか"], "空の群は出さない")
+        let s = TantoRules.sections(list)
+        XCTAssertEqual(s.map(\.folder), ["畑", "台所", nil], "フォルダは届いた順・外は最後")
+        XCTAssertEqual(s.map { $0.tantos.map(\.id) }, [["a", "b"], ["c"], ["d", "e"]], "中は Mac の順・空の名前は外")
+        XCTAssertEqual(TantoRules.sections([list[3]]).map(\.folder), [nil], "フォルダが無ければ外だけ")
+        XCTAssertEqual(TantoRules.sections([]), [])
+    }
+
+    func testCollapsedCounts() {
+        let list = [
+            PhoneTanto(id: "a", name: "甲", status: "waiting", tasks: 1),
+            PhoneTanto(id: "b", name: "乙", status: "idle", tasks: 2),
+            PhoneTanto(id: "c", name: "丙", status: "running"),
+            PhoneTanto(id: "d", name: "丁", status: "done"),
+        ]
+        let c = TantoRules.counts(list)
+        XCTAssertEqual(c.waiting, 1, "確認待ちはタスクが動いていても確認待ちに数える")
+        XCTAssertEqual(c.running, 2)
+        XCTAssertEqual(TantoRules.decodeFolds(TantoRules.encodeFolds(["畑", "台所"])), ["畑", "台所"])
+        XCTAssertEqual(TantoRules.decodeFolds(""), [])
+    }
+
+    func testWireFolder() throws {
+        let j = #"{"tantos":[{"id":"a","name":"甲","status":"idle","preview":"","tasks":0,"folder":"畑","status_at":null},"#
+            + #"{"id":"b","name":"乙","status":"idle","preview":"","tasks":0,"folder":null}],"mac_seen":null,"now":"2026-12-05T07:40:00Z"}"#
+        let s = try JSONDecoder().decode(PhoneState.self, from: Data(j.utf8))
+        XCTAssertEqual(s.tantos.map(\.folder), ["畑", nil])
+        let old = #"{"id":"c","name":"丙","status":"idle","preview":"","tasks":0}"#
+        XCTAssertNil(try JSONDecoder().decode(PhoneTanto.self, from: Data(old.utf8)).folder, "folder の無い中継でも読める")
     }
 
     func testBadges() {

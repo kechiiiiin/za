@@ -86,6 +86,7 @@ public struct Badge: Equatable {
     public enum Kind: String { case idle, run, wait, done, stop }
     public var text: String
     public var kind: Kind
+    public init(text: String, kind: Kind) { self.text = text; self.kind = kind }
 
     /// - header: 会話の見出しに出すとき（「実装中 n分」「考え中 n分」）
     public static func of(_ s: TantoState, now: Date, header: Bool = false, hestia: Bool = false) -> Badge {

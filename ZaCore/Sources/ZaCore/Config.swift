@@ -43,9 +43,11 @@ public struct Tanto: Codable, Equatable, Hashable, Identifiable {
     public var workdir: String
     public var rules: [String]
     public var handoff: String?
+    /// 左の一覧のフォルダ（1段だけ・無ければフォルダの外）。並び順と空のフォルダは folders.json（Folders.swift）
+    public var folder: String?
 
-    public init(id: String, name: String, workdir: String, rules: [String], handoff: String? = nil) {
-        self.id = id; self.name = name; self.workdir = workdir; self.rules = rules; self.handoff = handoff
+    public init(id: String, name: String, workdir: String, rules: [String], handoff: String? = nil, folder: String? = nil) {
+        self.id = id; self.name = name; self.workdir = workdir; self.rules = rules; self.handoff = handoff; self.folder = folder
     }
 
     /// runner に渡す決まりのファイル。作りたての担当（`_new.md`）が自分の `<id>.md` を作っていたら、そちらに差し替える。
@@ -124,11 +126,12 @@ public struct ConfigStore {
         return try load([Tanto].self, tantoURL)
     }
 
-    /// 担当を1件足す。ほかの項目は読み直したものをそのまま書き戻す（担当自身が workdir を直していることがあるため）
+    /// 担当を1件足す。ほかの項目は読み直したものをそのまま書き戻す（担当自身が workdir を直していることがあるため。
+    /// 座の知らない項目も落とさない）
     public func appendTanto(_ t: Tanto) throws {
-        var list = try loadTanto()
-        list.append(t)
-        try JSONIO.write(list, to: tantoURL)
+        let enc = JSONEncoder()
+        guard let item = try JSONSerialization.jsonObject(with: enc.encode(t)) as? [String: Any] else { return }
+        try editTantoJSON { $0.append(item) }
     }
 
     private func load<T: Decodable>(_ type: T.Type, _ url: URL) throws -> T {

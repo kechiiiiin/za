@@ -33,6 +33,9 @@ final class Store: ObservableObject {
     private var loop: Task<Void, Never>?
     static let interval: Duration = .seconds(3)
     private static let localKey = "za.localSends"
+    /// たたんだフォルダ（この iPhone だけで覚える・Mac とは別）
+    @Published var collapsedFolders: Set<String> = []
+    private static let foldKey = "za.collapsedFolders"
 
     init(api: PhoneAPI?, demo: Bool = false) {
         self.api = api
@@ -41,6 +44,12 @@ final class Store: ObservableObject {
            let l = try? JSONDecoder().decode([LocalSend].self, from: d) { local = l }
         if api == nil && !demo { error = PhoneAPIError.notConfigured.description }
         if !demo { Self.sweepPhotos(keep: Set(local.map(\.clientID))) }
+        if !demo { collapsedFolders = TantoRules.decodeFolds(UserDefaults.standard.string(forKey: Self.foldKey) ?? "") }
+    }
+
+    func toggleFolder(_ f: String) {
+        if collapsedFolders.contains(f) { collapsedFolders.remove(f) } else { collapsedFolders.insert(f) }
+        if !demo { UserDefaults.standard.set(TantoRules.encodeFolds(collapsedFolders), forKey: Self.foldKey) }
     }
 
     var link: MacLink {

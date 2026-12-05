@@ -14,11 +14,15 @@ public struct PhoneTanto: Codable, Equatable, Identifiable, Hashable {
     public var preview: String
     /// 動いているタスクの数
     public var tasks: Int
+    /// Mac の左の一覧のフォルダ（無ければフォルダの外）。一覧は Mac がフォルダの並び順に並べて送る
+    public var folder: String?
 
-    enum CodingKeys: String, CodingKey { case id, name, status, statusAt = "status_at", preview, tasks }
+    enum CodingKeys: String, CodingKey { case id, name, status, statusAt = "status_at", preview, tasks, folder }
 
-    public init(id: String, name: String, status: String, statusAt: String? = nil, preview: String = "", tasks: Int = 0) {
+    public init(id: String, name: String, status: String, statusAt: String? = nil, preview: String = "", tasks: Int = 0,
+                folder: String? = nil) {
         self.id = id; self.name = name; self.status = status; self.statusAt = statusAt; self.preview = preview; self.tasks = tasks
+        self.folder = folder
     }
 }
 
