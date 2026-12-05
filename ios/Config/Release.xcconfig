@@ -1,0 +1,3 @@
+// Beta・Release の追加設定。Secrets.xcconfig は `make archive` が ~/.config/za/relay.json から生成する（gitignore・コミットしない）
+// 手で作るときは Secrets.example.xcconfig を写して埋める
+#include? "../Secrets.xcconfig"

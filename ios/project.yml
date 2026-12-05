@@ -1,0 +1,60 @@
+name: za-ios
+
+# 座 iPhone 版（SwiftUI・iOS 18 以上・iPhone だけ）。`*.xcodeproj` は生成物でコミットしない（make generate）
+# 中継（relay/）の URL と iPhone 用の合言葉は Beta・Release だけ Secrets.xcconfig（make archive が ~/.config/za/relay.json から生成・gitignore）から入る
+
+options:
+  bundleIdPrefix: jp.kechiiiiin
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+
+configs:
+  Debug: debug
+  Beta: release
+  Release: release
+configFiles:
+  Beta: Config/Release.xcconfig
+  Release: Config/Release.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    # Team ID は環境変数 ZA_TEAM_ID から（Makefile が ~/.config/kazoku-keijiban/team-id を読む。リポジトリに書かない）
+    DEVELOPMENT_TEAM: "${ZA_TEAM_ID}"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+  configs:
+    Beta:
+      SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+      SWIFT_COMPILATION_MODE: incremental
+
+targets:
+  ZaPhone:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - "Info.plist"
+    settings:
+      base:
+        PRODUCT_NAME: ZaPhone
+        PRODUCT_BUNDLE_IDENTIFIER: jp.kechiiiiin.za
+        INFOPLIST_FILE: App/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+
+schemes:
+  ZaPhone:
+    build:
+      targets:
+        ZaPhone: all
+    run:
+      config: Debug
+    archive:
+      config: Release

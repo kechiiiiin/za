@@ -1,0 +1,15 @@
+# xcodegen の生成物はコミットしない
+*.xcodeproj
+build/
+build-sim/
+.build/
+.swiftpm/
+*.xcresult
+.DS_Store
+
+# 中継の URL と合言葉を埋め込む生成物（値が入る）
+Secrets.xcconfig
+
+# TestFlight 用 API キーの ID 類
+Release.local.env
+*.p8
