@@ -111,7 +111,8 @@ final class AppModel: ObservableObject {
         if threads.isEmpty, let t = try? threadStore.create(now: now) { threads = [t] }
         selection = tantos.first.map { .tanto($0.id) } ?? .hestia(threads[0].key)
         if let s = store.loadRelay(), let t = HTTPRelayTransport(settings: s) {
-            relay = RelaySync(transport: t, handledURL: store.relayHandledURL)
+            relay = RelaySync(transport: t, handledURL: store.relayHandledURL,
+                              attachmentsDir: config.stateURL.appendingPathComponent("attachments"))
         }
         poll(initial: true)
     }

@@ -1,4 +1,4 @@
-import Foundation
+import UIKit
 
 /// make snap の擬似データ（画面の絵「座 iPhone 版の画面」と同じ中身。作りもの）
 enum Demo {
@@ -6,8 +6,9 @@ enum Demo {
     /// 作業中の会話（指示役は返事を締めたが、裏で作業者が動いている）
     static let workingID = "radio"
 
+    /// photos: 写真を2枚選んだ入力欄と、写真つきで送った依頼の吹き出し（make snap の photos.png）
     @MainActor
-    static func store() -> Store {
+    static func store(photos: Bool = false) -> Store {
         let s = Store(api: nil, demo: true)
         let now = Date()
         func ago(_ sec: TimeInterval) -> String { ISO.format(now.addingTimeInterval(-sec)) }
@@ -45,6 +46,29 @@ enum Demo {
                          pickedAt: ago(18), deliveredAt: ago(18)),
         ]
         s.local = [LocalSend(clientID: "c3", tantoID: openID, text: "あと、余白も少し詰めて", created: now)]
+        if photos {
+            s.local = [LocalSend(clientID: "c3", tantoID: openID, text: "この余白をもう少し詰めて", created: now, attachments: 2)]
+            s.setDemoPhotos("c3", [picture(0), picture(1)])
+            s.picked[openID] = [PickedPhoto(jpeg: Data(), thumb: picture(2)), PickedPhoto(jpeg: Data(), thumb: picture(3))]
+            s.drafts[openID] = "枠の色はこの2枚のどちらか"
+        }
         return s
+    }
+
+    /// 擬似の写真（画面の切り抜き風の絵。作りもの）
+    static func picture(_ n: Int) -> UIImage {
+        let size = CGSize(width: 300, height: n % 2 == 0 ? 400 : 300)
+        let hues: [CGFloat] = [0.08, 0.55, 0.35, 0.95]
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            UIColor(hue: hues[n % 4], saturation: 0.25, brightness: 0.97, alpha: 1).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor(hue: hues[n % 4], saturation: 0.55, brightness: 0.85, alpha: 1).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: size.width, height: 56))
+            UIColor.white.setFill()
+            for i in 0..<4 {
+                let r = CGRect(x: 24, y: 80 + CGFloat(i) * 70, width: size.width - 48, height: 50)
+                UIBezierPath(roundedRect: r, cornerRadius: 10).fill()
+            }
+        }
     }
 }

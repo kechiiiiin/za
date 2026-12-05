@@ -1,10 +1,15 @@
 import SwiftUI
+import PhotosUI
 
 /// ② 担当の会話（Mac と同じ中身）。下に依頼の欄
 struct ConversationScreen: View {
     @ObservedObject var store: Store
     let id: String
     @State private var hasMarked = false
+    /// PhotosPicker で選んだもの（読み込んで JPEG にしたら空に戻す）
+    @State private var pickerItems: [PhotosPickerItem] = []
+    @State private var loadingPhotos = 0
+    @State private var photoNote: String?
 
     var body: some View {
         let tanto = store.tanto(id)
@@ -20,7 +25,7 @@ struct ConversationScreen: View {
                         }
                         ForEach(Array(items.filter { $0.k != "working" }.enumerated()), id: \.offset) { _, item in itemView(item) }
                         ForEach(bubbles) { b in
-                            meBubble(b.text)
+                            meBubble(b.text, photos: store.photos(b.id), count: b.attachments)
                             caption(b.caption, color: b.phase == .failed ? Theme.waitText : Theme.gray2)
                         }
                         // 作業中の行（Mac の runner が生きている間）があればそれを、無ければ走っている間「考えています」
@@ -76,7 +81,9 @@ struct ConversationScreen: View {
             Text("── 新しい会話 ──").font(.system(size: 11)).foregroundStyle(Color(hex: 0xaaaaaa))
                 .frame(maxWidth: .infinity).padding(.vertical, 2)
         case "me":
-            meBubble(i.text ?? "")
+            // `添付:` の行（パス）は出さず、写真の枚数だけ小さな文字で
+            let m = ConvRules.meText(i)
+            meBubble(m.body, photos: [], count: m.photos)
             if let c = ConvRules.caption(i) { caption(c, color: Theme.gray2) }
         case "her":
             herBubble(i.text ?? "")
@@ -113,13 +120,35 @@ struct ConversationScreen: View {
         }
     }
 
-    private func meBubble(_ text: String) -> some View {
-        HStack {
-            Spacer(minLength: 50)
-            Text(text).font(.system(size: 15)).foregroundStyle(.white).textSelection(.enabled)
+    /// 依頼の吹き出し。この iPhone から送った写真が手元にあれば縮小図を上に並べる。
+    /// 本文が空で縮小図も無ければ（写真だけの依頼）「写真 n枚」
+    @ViewBuilder
+    private func meBubble(_ text: String, photos: [UIImage] = [], count: Int = 0) -> some View {
+        if !photos.isEmpty {
+            HStack(spacing: 4) {
+                Spacer(minLength: 50)
+                ForEach(Array(photos.enumerated()), id: \.offset) { _, img in
+                    Image(uiImage: img).resizable().scaledToFill()
+                        .frame(width: photos.count > 2 ? 64 : 96, height: photos.count > 2 ? 64 : 96)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            }
+        }
+        if !text.isEmpty || (photos.isEmpty && count > 0) {
+            HStack {
+                Spacer(minLength: 50)
+                Group {
+                    if text.isEmpty {
+                        Label(ConvRules.photosText(count), systemImage: "photo")
+                    } else {
+                        Text(text)
+                    }
+                }
+                .font(.system(size: 15)).foregroundStyle(.white).textSelection(.enabled)
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 16,
                                                    bottomTrailingRadius: 4, topTrailingRadius: 16).fill(Theme.accent))
+            }
         }
     }
 
@@ -157,22 +186,79 @@ struct ConversationScreen: View {
 
     private func composer(_ tanto: PhoneTanto?) -> some View {
         let text = Binding(get: { store.drafts[id] ?? "" }, set: { store.drafts[id] = $0 })
-        let can = ComposerPolicy.canSend(text: text.wrappedValue, hasMarkedText: hasMarked)
-        return HStack(alignment: .bottom, spacing: 8) {
-            ComposerField(text: text, hasMarkedText: $hasMarked, placeholder: "\(tanto?.name ?? "担当")への依頼を書く")
-                .frame(minHeight: 38)
-                .background(RoundedRectangle(cornerRadius: 19).fill(Color.white))
-                .overlay(RoundedRectangle(cornerRadius: 19).stroke(Theme.line, lineWidth: 1))
-            Button { store.send(id) } label: {
-                Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(Circle().fill(can ? Theme.accent : Theme.accent.opacity(0.35)))
+        let photos = store.picked[id] ?? []
+        let room = ComposerPolicy.maxPhotos - photos.count
+        let can = ComposerPolicy.canSend(text: text.wrappedValue, hasMarkedText: hasMarked, photos: photos.count) && loadingPhotos == 0
+        return VStack(alignment: .leading, spacing: 8) {
+            if !photos.isEmpty || loadingPhotos > 0 { pickedRow(photos) }
+            if let n = photoNote { Text(n).font(.system(size: 11)).foregroundStyle(Theme.waitText).padding(.leading, 4) }
+            HStack(alignment: .bottom, spacing: 8) {
+                PhotosPicker(selection: $pickerItems, maxSelectionCount: max(1, room), matching: .images,
+                             preferredItemEncoding: .compatible) {
+                    Image(systemName: "photo.on.rectangle").font(.system(size: 18)).foregroundStyle(room > 0 ? Theme.accent : Theme.gray2)
+                        .frame(width: 36, height: 36)
+                }
+                .disabled(room <= 0)
+                .accessibilityLabel("写真を選ぶ")
+                ComposerField(text: text, hasMarkedText: $hasMarked, placeholder: "\(tanto?.name ?? "担当")への依頼を書く")
+                    .frame(minHeight: 38)
+                    .background(RoundedRectangle(cornerRadius: 19).fill(Color.white))
+                    .overlay(RoundedRectangle(cornerRadius: 19).stroke(Theme.line, lineWidth: 1))
+                Button { store.send(id) } label: {
+                    Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(can ? Theme.accent : Theme.accent.opacity(0.35)))
+                }
+                .disabled(!can)
+                .accessibilityLabel("送る")
             }
-            .disabled(!can)
-            .accessibilityLabel("送る")
         }
         .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 8)
         .background(Theme.bg.overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) })
+        .onChange(of: pickerItems) { _, items in loadPicked(items) }
+    }
+
+    /// 入力欄の上に並べる、選んだ写真（×で外す）
+    private func pickedRow(_ photos: [PickedPhoto]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(photos) { p in
+                    Image(uiImage: p.thumb).resizable().scaledToFill()
+                        .frame(width: 60, height: 60)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(alignment: .topTrailing) {
+                            Button { store.removePhoto(id, p.id) } label: {
+                                Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                                    .frame(width: 20, height: 20)
+                                    .background(Circle().fill(Color.black.opacity(0.6)))
+                            }
+                            .offset(x: 6, y: -6)
+                            .accessibilityLabel("写真を外す")
+                        }
+                }
+                if loadingPhotos > 0 {
+                    ProgressView().frame(width: 60, height: 60)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white))
+                }
+            }
+            .padding(.top, 6).padding(.trailing, 6).padding(.leading, 2)
+        }
+    }
+
+    /// 選んだ写真を読み込み、長辺 1600px の JPEG にして欄に足す（HEIC なども JPEG になる）
+    private func loadPicked(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        pickerItems = []
+        loadingPhotos += items.count
+        let key = id
+        Task {
+            for item in items {
+                let data = try? await item.loadTransferable(type: Data.self)
+                let jpeg = await Task.detached { data.flatMap { PhotoPrep.jpeg(from: $0) } }.value
+                if let jpeg { store.addPhoto(key, jpeg: jpeg); photoNote = nil } else { photoNote = "読み込めない写真がありました" }
+                loadingPhotos -= 1
+            }
+        }
     }
 }
 

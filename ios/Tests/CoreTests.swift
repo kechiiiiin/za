@@ -1,4 +1,6 @@
 import XCTest
+import ImageIO
+import UniformTypeIdentifiers
 @testable import ZaPhone
 
 final class RulesTests: XCTestCase {
@@ -90,6 +92,84 @@ final class RulesTests: XCTestCase {
         XCTAssertFalse(ComposerPolicy.canSend(text: "はいいろ", hasMarkedText: true))
         XCTAssertFalse(ComposerPolicy.canSend(text: "  \n", hasMarkedText: false))
         XCTAssertTrue(ComposerPolicy.canSend(text: "灰色", hasMarkedText: false))
+        XCTAssertTrue(ComposerPolicy.canSend(text: "", hasMarkedText: false, photos: 1), "写真だけでも送れる")
+        XCTAssertFalse(ComposerPolicy.canSend(text: "", hasMarkedText: true, photos: 1), "変換中は写真があっても送らない")
+    }
+
+    func testPhotoCountsInBubblesAndCaptions() {
+        // 中継の依頼（枚数つき）と手元の控え（枚数つき）。写真だけの依頼は本文が空
+        let server = [PhoneRequest(id: "1", clientID: "c1", tantoID: "k", text: "", createdAt: "2026-12-05T07:39:00Z", attachments: 2)]
+        let local = [LocalSend(clientID: "c2", tantoID: "k", text: "これ見て", created: now, attachments: 1)]
+        let b = PendingRules.bubbles(local: local, server: server, items: [], now: now)
+        XCTAssertEqual(b.map(\.attachments), [2, 1])
+        // Mac から写った会話: 件数で来る（パスは来ない）
+        XCTAssertEqual(ConvRules.caption(PhoneItem(k: "me", phone: true, attachments: 2)), "写真 2枚 · Mac に届きました")
+        // 万一 `添付:` の行が本文に残って届いても、生のパスは見せず枚数に数える
+        let raw = PhoneItem(k: "me", text: "ここ直して\n\n添付: /x/a.jpg\n添付: /x/b.jpg")
+        XCTAssertEqual(ConvRules.meText(raw).body, "ここ直して")
+        XCTAssertEqual(ConvRules.meText(raw).photos, 2)
+        XCTAssertEqual(ConvRules.caption(raw), "写真 2枚")
+        // 写真だけの依頼が会話に iPhone からとして出たら、送った吹き出しは引っ込める
+        let shown = [PhoneItem(k: "me", text: "", phone: true, attachments: 2)]
+        XCTAssertEqual(PendingRules.bubbles(local: [], server: server, items: shown, now: now).count, 0)
+    }
+
+    func testLocalSendReadsOldSavedCopiesWithoutAttachments() throws {
+        let old = #"[{"clientID":"c","tantoID":"k","text":"t","created":0,"failed":true}]"#
+        let l = try JSONDecoder().decode([LocalSend].self, from: Data(old.utf8))
+        XCTAssertEqual(l.first?.attachments, 0)
+        XCTAssertEqual(l.first?.failed, true)
+    }
+}
+
+final class PhotoPrepTests: XCTestCase {
+    /// 塗った画像を作って指定の形式で書き出す（orientation は EXIF の向き）
+    func image(_ w: Int, _ h: Int, type: UTType, orientation: Int? = nil) throws -> Data {
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        for i in 0..<8 {
+            ctx.setFillColor(CGColor(red: CGFloat(i) / 8, green: 0.5, blue: 1 - CGFloat(i) / 8, alpha: 1))
+            ctx.fill(CGRect(x: w * i / 8, y: 0, width: w / 8 + 1, height: h))
+        }
+        let img = try XCTUnwrap(ctx.makeImage())
+        let out = NSMutableData()
+        let dst = try XCTUnwrap(CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil))
+        var props: [CFString: Any] = [:]
+        if let orientation { props[kCGImagePropertyOrientation] = orientation }
+        CGImageDestinationAddImage(dst, img, props as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(dst))
+        return out as Data
+    }
+
+    func testShrinksLongSideTo1600AndMakesJPEG() throws {
+        let src = try image(4032, 3024, type: .png)
+        let jpg = try XCTUnwrap(PhotoPrep.jpeg(from: src))
+        XCTAssertEqual(Array(jpg.prefix(2)), [0xFF, 0xD8], "JPEG になる")
+        let size = try XCTUnwrap(PhotoPrep.pixelSize(jpg))
+        XCTAssertEqual(size.width, 1600)
+        XCTAssertEqual(size.height, 1200)
+        XCTAssertLessThanOrEqual(jpg.count, PhotoPrep.maxBytes)
+    }
+
+    func testHEICBecomesJPEGAndSmallImagesAreNotEnlarged() throws {
+        let heic = try image(800, 600, type: .heic)
+        let jpg = try XCTUnwrap(PhotoPrep.jpeg(from: heic))
+        XCTAssertEqual(Array(jpg.prefix(2)), [0xFF, 0xD8])
+        let size = try XCTUnwrap(PhotoPrep.pixelSize(jpg))
+        XCTAssertEqual(size.width, 800, "小さい写真は大きくしない")
+        XCTAssertEqual(size.height, 600)
+    }
+
+    func testOrientationIsBakedIn() throws {
+        // 横長に撮って「右に90度回して見る」印（6）がついた写真は、縦長の JPEG になる
+        let src = try image(2000, 1000, type: .jpeg, orientation: 6)
+        let size = try XCTUnwrap(PhotoPrep.pixelSize(try XCTUnwrap(PhotoPrep.jpeg(from: src))))
+        XCTAssertEqual(size.width, 800)
+        XCTAssertEqual(size.height, 1600)
+    }
+
+    func testUnreadableDataIsNil() {
+        XCTAssertNil(PhotoPrep.jpeg(from: Data("not an image".utf8)))
     }
 }
 
@@ -127,6 +207,15 @@ final class APITests: XCTestCase {
         let body = try JSONSerialization.jsonObject(with: s.seen[2].httpBody!) as! [String: String]
         XCTAssertEqual(body, ["tanto_id": "za", "text": "文字を大きく", "client_id": "c-1"])
         XCTAssertEqual(s.seen[2].httpMethod, "POST")
+
+        s.reply = (Data(#"{"id":"r2","created_at":"x"}"#.utf8), 201)
+        _ = try await api.send(tanto: "za", text: "", clientID: "c-2", attachments: [Data([0xFF, 0xD8, 1]), Data([0xFF, 0xD8, 2])])
+        let b2 = try XCTUnwrap(JSONSerialization.jsonObject(with: s.seen[3].httpBody!) as? [String: Any])
+        XCTAssertEqual(b2["text"] as? String, "")
+        let atts = try XCTUnwrap(b2["attachments"] as? [[String: String]])
+        XCTAssertEqual(atts, [["mime": "image/jpeg", "data": Data([0xFF, 0xD8, 1]).base64EncodedString()],
+                              ["mime": "image/jpeg", "data": Data([0xFF, 0xD8, 2]).base64EncodedString()]])
+        s.seen.remove(at: 3)
 
         s.reply = (Data(), 401)
         do { _ = try await api.requests("za"); XCTFail() } catch {

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { handle, tokenMatches, REOFFER_SECONDS, type Env } from "../src/index";
+import { handle, tokenMatches, REOFFER_SECONDS, KEEP_DAYS, MAX_ATTACHMENT_BYTES, type Env } from "../src/index";
 import { fakeD1 } from "./fake-d1";
 
 const MAC = "mac-secret-for-tests";
@@ -140,7 +140,7 @@ describe("依頼", () => {
     expect(mine).toMatchObject({ id, picked_at: null, delivered_at: null });
 
     const p1 = await body(await call("GET", "/mac/requests", { now: at(3) }));
-    expect(p1.requests).toEqual([{ id, tanto_id: "za", text: "文字を大きく", created_at: at(1).toISOString() }]);
+    expect(p1.requests).toEqual([{ id, tanto_id: "za", text: "文字を大きく", created_at: at(1).toISOString(), attachments: [] }]);
     const p2 = await body(await call("GET", "/mac/requests", { now: at(6) }));
     expect(p2.requests).toEqual([]);
     mine = (await body(await call("GET", "/phone/requests?tanto=za"))).requests[0];
@@ -165,5 +165,113 @@ describe("依頼", () => {
 
   it("知らない依頼の delivered は 404", async () => {
     expect((await call("POST", "/mac/requests/nope/delivered")).status).toBe(404);
+  });
+});
+
+describe("写真つきの依頼", () => {
+  beforeEach(async () => {
+    await call("PUT", "/mac/state", { body: { tantos } });
+  });
+
+  // JPEG らしいバイト列（先頭 FF D8）
+  const jpeg = (n: number, seed = 1) => {
+    const b = Buffer.alloc(n);
+    for (let i = 0; i < n; i++) b[i] = (i * 31 + seed) & 0xff;
+    b[0] = 0xff; b[1] = 0xd8;
+    return b;
+  };
+  const att = (b: Buffer) => ({ mime: "image/jpeg", data: b.toString("base64") });
+  const raw = (r: Response) => r.arrayBuffer().then((x) => Buffer.from(x));
+
+  it("1回の POST で依頼と写真を入れ、Mac は id 一覧を受け取って中身を取れる", async () => {
+    const a = jpeg(3000, 1), b = jpeg(5001, 2);
+    const r = await call("POST", "/phone/requests", {
+      body: { tanto_id: "za", text: "この画面を見て", client_id: "p-1", attachments: [att(a), att(b)] }, now: at(1),
+    });
+    expect(r.status).toBe(201);
+    const { id } = await body(r);
+
+    const mine = (await body(await call("GET", "/phone/requests?tanto=za"))).requests[0];
+    expect(mine).toMatchObject({ id, attachments: 2 });
+
+    const p = await body(await call("GET", "/mac/requests", { now: at(2) }));
+    expect(p.requests).toHaveLength(1);
+    expect(p.requests[0]).toMatchObject({ id, text: "この画面を見て" });
+    const ids: string[] = p.requests[0].attachments;
+    expect(ids).toHaveLength(2);
+
+    const g0 = await call("GET", `/mac/attachments/${ids[0]}`);
+    expect(g0.status).toBe(200);
+    expect(g0.headers.get("content-type")).toBe("image/jpeg");
+    expect((await raw(g0)).equals(a)).toBe(true);
+    expect((await raw(await call("GET", `/mac/attachments/${ids[1]}`))).equals(b)).toBe(true); // 依頼の中の順
+
+    // delivered で写真は消える。依頼の枚数は残る
+    expect((await call("POST", `/mac/requests/${id}/delivered`, { now: at(3) })).status).toBe(200);
+    expect((await call("GET", `/mac/attachments/${ids[0]}`)).status).toBe(404);
+    expect((await body(await call("GET", "/phone/requests?tanto=za"))).requests[0].attachments).toBe(2);
+    expect((env.DB as any).raw.prepare("SELECT COUNT(*) AS n FROM attachments").get().n).toBe(0);
+  });
+
+  it("写真だけ（本文が空）でも送れる。写真も本文も無ければ 400", async () => {
+    const r = await call("POST", "/phone/requests", {
+      body: { tanto_id: "za", text: "", client_id: "p-2", attachments: [att(jpeg(100))] },
+    });
+    expect(r.status).toBe(201);
+    expect((await call("POST", "/phone/requests", { body: { tanto_id: "za", text: "", client_id: "p-3", attachments: [] } })).status).toBe(400);
+    expect((await call("POST", "/phone/requests", { body: { tanto_id: "za", text: "", client_id: "p-4" } })).status).toBe(400);
+  });
+
+  it("二重送信（同じ client_id）でも写真は1組だけ", async () => {
+    const send = { tanto_id: "za", text: "見て", client_id: "p-5", attachments: [att(jpeg(200)), att(jpeg(300))] };
+    const a = await body(await call("POST", "/phone/requests", { body: send, now: at(1) }));
+    const b = await body(await call("POST", "/phone/requests", { body: send, now: at(2) }));
+    expect(b).toMatchObject({ id: a.id, duplicate: true });
+    expect((env.DB as any).raw.prepare("SELECT COUNT(*) AS n FROM attachments").get().n).toBe(2);
+    const p = await body(await call("GET", "/mac/requests"));
+    expect(p.requests[0].attachments).toHaveLength(2);
+  });
+
+  it("多すぎる・大きすぎる写真は 413、形の違うものは 400（どちらも何も入らない）", async () => {
+    const five = Array.from({ length: 5 }, (_, i) => att(jpeg(10, i)));
+    expect((await call("POST", "/phone/requests", { body: { tanto_id: "za", text: "x", client_id: "q1", attachments: five } })).status).toBe(413);
+    const big = att(jpeg(MAX_ATTACHMENT_BYTES + 1));
+    expect((await call("POST", "/phone/requests", { body: { tanto_id: "za", text: "x", client_id: "q2", attachments: [big] } })).status).toBe(413);
+    const justOk = att(jpeg(MAX_ATTACHMENT_BYTES));
+    expect((await call("POST", "/phone/requests", { body: { tanto_id: "za", text: "x", client_id: "q3", attachments: [justOk] } })).status).toBe(201);
+    expect((await call("POST", "/phone/requests", {
+      body: { tanto_id: "za", text: "x", client_id: "q4", attachments: [{ mime: "image/jpeg", data: "これは base64 ではない" }] },
+    })).status).toBe(400);
+    expect((await call("POST", "/phone/requests", {
+      body: { tanto_id: "za", text: "x", client_id: "q5", attachments: [{ mime: "text/html", data: "AAAA" }] },
+    })).status).toBe(400);
+    expect((await call("POST", "/phone/requests", { body: { tanto_id: "za", text: "x", client_id: "q6", attachments: "x" } })).status).toBe(400);
+    const n = (env.DB as any).raw.prepare("SELECT COUNT(*) AS n FROM requests").get().n;
+    expect(n).toBe(1);
+  });
+
+  it("写真の口は Mac の合言葉だけ（iPhone の合言葉・無しは 401）。知らない id は 404", async () => {
+    await call("POST", "/phone/requests", { body: { tanto_id: "za", text: "x", client_id: "p-6", attachments: [att(jpeg(50))] } });
+    const ids: string[] = (await body(await call("GET", "/mac/requests"))).requests[0].attachments;
+    expect((await call("GET", `/mac/attachments/${ids[0]}`, { token: PHONE })).status).toBe(401);
+    expect((await call("GET", `/mac/attachments/${ids[0]}`, { token: null })).status).toBe(401);
+    expect((await call("GET", `/phone/attachments/${ids[0]}`)).status).toBe(404);
+    expect((await call("GET", "/mac/attachments/nope")).status).toBe(404);
+    // iPhone の合言葉で Mac の口に写真つきの依頼を入れることもできない
+    expect((await call("GET", "/mac/requests", { token: PHONE })).status).toBe(401);
+  });
+
+  it("消し損ねた写真（依頼が消えた・渡し終えた）は、Mac が依頼を取りに来たときに掃除する", async () => {
+    const { id } = await body(await call("POST", "/phone/requests", {
+      body: { tanto_id: "za", text: "x", client_id: "p-7", attachments: [att(jpeg(50))] }, now: at(0),
+    }));
+    // delivered が写真を消し損ねた状態を作る
+    (env.DB as any).raw.prepare("UPDATE requests SET delivered_at = ? WHERE id = ?").run(at(1).toISOString(), id);
+    expect((env.DB as any).raw.prepare("SELECT COUNT(*) AS n FROM attachments").get().n).toBe(1);
+    await call("GET", "/mac/requests", { now: at(2) });
+    expect((env.DB as any).raw.prepare("SELECT COUNT(*) AS n FROM attachments").get().n).toBe(0);
+    // 7日を過ぎた依頼は消える（写真も残らない）
+    await call("GET", "/mac/requests", { now: at(KEEP_DAYS * 86400 + 10) });
+    expect((env.DB as any).raw.prepare("SELECT COUNT(*) AS n FROM requests").get().n).toBe(0);
   });
 });

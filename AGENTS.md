@@ -33,10 +33,11 @@ macOS アプリ。仕事ごとの「担当」（Claude Code の会話）とヘ�
 
 - `~/.config/za/relay.json`（{url, macToken, phoneToken}・0600・リポジトリ外）があるときだけ、座（`AppModel.relayTick` → ZaCore `RelaySync`）が3秒ごとに中継と行き来する。無ければ何もしない
 - 1回分: `GET /mac/requests`（Mac の最終接続も進む）→ 依頼を `LaunchDispatch` に `from: "iphone"` で渡す（走っていれば受け箱 `-iphone-`・止まっていれば同じ会話で起こす。新しい会話は作らない）→ `POST …/delivered` → 担当の一覧（`PUT /mac/state`）と会話（`PUT /mac/conv/:id`・`RelayMirror.items`）を変わったときだけ写す。5分ごとに全部写し直す
+- iPhone の写真: iPhone が長辺 1600px の JPEG に縮め、依頼と同じ `POST /phone/requests` に base64 で載せる（最大4枚・1枚 1.2MB）。中継は D1 の `attachments`（`migrations/0002_attachments.sql`）に1枚1行で持ち、`GET /mac/requests` に id 一覧を載せる。`RelaySync` が `GET /mac/attachments/:id` で取って `<stateDir>/attachments/<uuid>.jpg` に保存し、本文の末尾に `添付: <パス>` を積んで渡す（取れなければ delivered にせず次の回に）。写真は delivered で消える
 - 渡し終えた依頼の id は `relay-handled.json` に覚える（中継が同じ依頼を出し直しても二度渡さない）。失敗は 3→6→…→60秒で間隔を空ける。合言葉はログ・知らせに出さない
 - 送り手 iphone は runner（`ZA_FROM=iphone`）と inbox-hook（ファイル名 `-iphone-`）が jsonl の za-request／za-inject に `"from": "iphone"` で残し、会話の吹き出しの下に「iPhone から」
 - 写すのは担当だけ（ヘスティア本人・タスクの会話は写さない）。JSON の形は `relay/src/index.ts`・`ZaCore/…/Relay.swift`・`ios/App/Core/Wire.swift` の3か所で揃える
-- iPhone 版の段取り: `make -C ios unit` → `make -C ios build` → `make -C ios snap`（`ios/build/snap/list.png`・`conv.png`・`working.png` を自分で開いて見る。撮ったらシミュレータを止める）。iOS のビルドは `ios/scripts/step.sh` の錠（かけら帳と同じ錠ファイル）で同時に1本
+- iPhone 版の段取り: `make -C ios unit` → `make -C ios build` → `make -C ios snap`（`ios/build/snap/list.png`・`conv.png`・`working.png`・`photos.png` を自分で開いて見る。撮ったらシミュレータを止める）。iOS のビルドは `ios/scripts/step.sh` の錠（かけら帳と同じ錠ファイル）で同時に1本
 - 合言葉と URL は `make -C ios archive` が relay.json から `ios/Secrets.xcconfig`（gitignore）を作って Beta・Release にだけ埋める。Debug（シミュレータ）には入らない
 - 中継の deploy・secret 登録・TestFlight は指示役（初回の手順は README）
 

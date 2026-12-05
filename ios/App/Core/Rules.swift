@@ -83,6 +83,8 @@ public struct PendingBubble: Equatable, Identifiable {
     public var id: String
     public var text: String
     public var phase: Phase
+    /// 添えた写真の枚数
+    public var attachments: Int = 0
 
     public var caption: String {
         switch phase {
@@ -100,8 +102,24 @@ public struct LocalSend: Equatable, Codable {
     public var text: String
     public var created: Date
     public var failed: Bool
-    public init(clientID: String, tantoID: String, text: String, created: Date, failed: Bool = false) {
+    /// 添えた写真の枚数（写真そのものは Store が端末のキャッシュに client_id ごとに置く）
+    public var attachments: Int
+    public init(clientID: String, tantoID: String, text: String, created: Date, failed: Bool = false, attachments: Int = 0) {
         self.clientID = clientID; self.tantoID = tantoID; self.text = text; self.created = created; self.failed = failed
+        self.attachments = attachments
+    }
+
+    enum CodingKeys: String, CodingKey { case clientID, tantoID, text, created, failed, attachments }
+
+    /// 写真の前に保存した控え（attachments が無い）も読めるように
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        clientID = try c.decode(String.self, forKey: .clientID)
+        tantoID = try c.decode(String.self, forKey: .tantoID)
+        text = try c.decode(String.self, forKey: .text)
+        created = try c.decode(Date.self, forKey: .created)
+        failed = try c.decodeIfPresent(Bool.self, forKey: .failed) ?? false
+        attachments = try c.decodeIfPresent(Int.self, forKey: .attachments) ?? 0
     }
 }
 
@@ -113,7 +131,7 @@ public enum PendingRules {
     /// 会話（Mac が写したもの）に iPhone からの依頼として同じ本文が現れたら、そちらに任せて出さない
     public static func bubbles(local: [LocalSend], server: [PhoneRequest], items: [PhoneItem], now: Date) -> [PendingBubble] {
         var shown: [String: Int] = [:]
-        for i in items where i.k == "me" && i.phone == true { shown[i.text ?? "", default: 0] += 1 }
+        for i in items where i.k == "me" && i.phone == true { shown[ConvRules.meText(i).body, default: 0] += 1 }
         var out: [PendingBubble] = []
         let serverClients = Set(server.map(\.clientID))
         // 古い順に突き合わせる（会話に同じ本文が2回あれば、古い2件が会話に出たと見なす）
@@ -121,13 +139,13 @@ public enum PendingRules {
             if let n = shown[r.text], n > 0 { shown[r.text] = n - 1; continue }
             if r.deliveredAt != nil {
                 guard let d = ISO.parse(r.deliveredAt), now.timeIntervalSince(d) < deliveredWindow else { continue }
-                out.append(PendingBubble(id: r.clientID, text: r.text, phase: .delivered))
+                out.append(PendingBubble(id: r.clientID, text: r.text, phase: .delivered, attachments: r.attachments ?? 0))
             } else {
-                out.append(PendingBubble(id: r.clientID, text: r.text, phase: .sending))
+                out.append(PendingBubble(id: r.clientID, text: r.text, phase: .sending, attachments: r.attachments ?? 0))
             }
         }
         for l in local.sorted(by: { $0.created < $1.created }) where !serverClients.contains(l.clientID) {
-            out.append(PendingBubble(id: l.clientID, text: l.text, phase: l.failed ? .failed : .sending))
+            out.append(PendingBubble(id: l.clientID, text: l.text, phase: l.failed ? .failed : .sending, attachments: l.attachments))
         }
         return out
     }
@@ -147,14 +165,28 @@ public enum ConvRules {
         return (text, nil, nil)
     }
 
+    /// 依頼の吹き出しの本文と写真の枚数。Mac は `添付: <パス>` の行を外して件数（attachments）で写すが、
+    /// 本文に行が残って届いても生のパスは見せず、枚数に数える
+    public static func meText(_ i: PhoneItem) -> (body: String, photos: Int) {
+        var lines = (i.text ?? "").components(separatedBy: "\n")
+        var n = 0
+        while let last = lines.last, last.hasPrefix("添付: ") { lines.removeLast(); n += 1 }
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty, n > 0 { lines.removeLast() }
+        return (lines.joined(separator: "\n"), (i.attachments ?? 0) + n)
+    }
+
     /// 依頼の吹き出しの下の小さな文字
     public static func caption(_ i: PhoneItem) -> String? {
         var parts: [String] = []
         if i.phone == true { parts.append("Mac に届きました") }
         if i.injected == true { parts.append("作業の途中で渡しました") }
-        if let n = i.attachments, n > 0 { parts.insert("画像 \(n)枚", at: 0) }
+        let n = meText(i).photos
+        if n > 0 { parts.insert(photosText(n), at: 0) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+
+    /// 「写真 2枚」
+    public static func photosText(_ n: Int) -> String { "写真 \(n)枚" }
 
     /// 道具の行（たたんだもの）
     public static func toolsText(_ i: PhoneItem) -> String {
@@ -199,9 +231,12 @@ public enum ConvRules {
     }
 }
 
-/// 依頼の欄: 空でなく、日本語の変換中（確定していない文字がある）でなければ送れる
+/// 依頼の欄: 本文か写真があり、日本語の変換中（確定していない文字がある）でなければ送れる
 public enum ComposerPolicy {
-    public static func canSend(text: String, hasMarkedText: Bool) -> Bool {
-        !hasMarkedText && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// 1つの依頼に添えられる写真の数（中継の MAX_ATTACHMENTS と同じ）
+    public static let maxPhotos = 4
+
+    public static func canSend(text: String, hasMarkedText: Bool, photos: Int = 0) -> Bool {
+        !hasMarkedText && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || photos > 0)
     }
 }

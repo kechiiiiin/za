@@ -79,12 +79,15 @@ public final class PhoneAPI {
         return l.requests
     }
 
-    /// 送る。client_id が同じなら中継が1件にまとめるので、失敗したら同じ client_id でやり直してよい
+    /// 送る。client_id が同じなら中継が1件にまとめるので、失敗したら同じ client_id でやり直してよい。
+    /// attachments は JPEG（PhotoPrep で縮めたもの）。依頼と同じ1回の POST に base64 で載せる
     @discardableResult
-    public func send(tanto: String, text: String, clientID: String) async throws -> String {
-        struct B: Encodable { var tanto_id: String; var text: String; var client_id: String }
+    public func send(tanto: String, text: String, clientID: String, attachments: [Data] = []) async throws -> String {
+        struct A: Encodable { var mime: String; var data: String }
+        struct B: Encodable { var tanto_id: String; var text: String; var client_id: String; var attachments: [A]? }
         struct R: Decodable { var id: String }
-        let body = try JSONEncoder().encode(B(tanto_id: tanto, text: text, client_id: clientID))
+        let atts = attachments.isEmpty ? nil : attachments.map { A(mime: "image/jpeg", data: $0.base64EncodedString()) }
+        let body = try JSONEncoder().encode(B(tanto_id: tanto, text: text, client_id: clientID, attachments: atts))
         let r: R = try await call(request("POST", "/phone/requests", body: body), ok: [200, 201])
         return r.id
     }

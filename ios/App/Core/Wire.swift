@@ -68,16 +68,18 @@ public struct PhoneRequest: Codable, Equatable, Identifiable {
     public var createdAt: String
     public var pickedAt: String?
     public var deliveredAt: String?
+    /// 添えた写真の枚数（中継が覚えている。写真そのものは Mac が受け取ったら消える）
+    public var attachments: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, clientID = "client_id", tantoID = "tanto_id", text, createdAt = "created_at",
-             pickedAt = "picked_at", deliveredAt = "delivered_at"
+             pickedAt = "picked_at", deliveredAt = "delivered_at", attachments
     }
 
     public init(id: String, clientID: String, tantoID: String, text: String, createdAt: String,
-                pickedAt: String? = nil, deliveredAt: String? = nil) {
+                pickedAt: String? = nil, deliveredAt: String? = nil, attachments: Int? = nil) {
         self.id = id; self.clientID = clientID; self.tantoID = tantoID; self.text = text; self.createdAt = createdAt
-        self.pickedAt = pickedAt; self.deliveredAt = deliveredAt
+        self.pickedAt = pickedAt; self.deliveredAt = deliveredAt; self.attachments = attachments
     }
 }
 

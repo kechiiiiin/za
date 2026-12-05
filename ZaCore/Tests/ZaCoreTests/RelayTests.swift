@@ -122,6 +122,67 @@ final class RelayTests: XCTestCase {
         XCTAssertEqual(relay.delivered, ["r1", "r2", "r2"])
     }
 
+    /// 写真つきの依頼: 写真を取ってきて Mac で貼った画像と同じ置き場に保存し、本文に `添付: <パス>` を積んで渡す。
+    /// 写真を取れなければ渡さず delivered も返さない（次の回にやり直す）
+    @MainActor
+    func testPhotoAttachmentsAreSavedAndAppendedBeforeDelivering() async throws {
+        let tmp = J.tempDir()
+        let dir = tmp.appendingPathComponent("state/attachments")
+        let relay = FakeRelay()
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 5, 6, 7, 8])
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 9, 9])
+        relay.blobs = ["a1": jpeg, "a2": png]
+        relay.requests = [RelayRequest(id: "r1", tantoID: "k", text: "この画面を見て", attachments: ["a1", "a2"]),
+                          RelayRequest(id: "r2", tantoID: "k", text: "", attachments: ["a1"]),
+                          RelayRequest(id: "r3", tantoID: "k", text: "写真が取れない", attachments: ["gone"])]
+        let sync = RelaySync(transport: relay, handledURL: tmp.appendingPathComponent("relay-handled.json"), attachmentsDir: dir)
+        var got: [RelayRequest] = []
+        let ok = await sync.run(now: J.t("2026-12-05T02:00:00Z"), snapshot: { .init(tantos: [], convs: [:]) },
+                                deliver: { got.append($0); return true })
+        XCTAssertTrue(ok, "写真を取れない依頼があっても、ほかは進める")
+        XCTAssertEqual(got.map(\.id), ["r1", "r2"])
+        XCTAssertEqual(relay.delivered, ["r1", "r2"], "写真を取れなかった r3 は delivered にしない")
+
+        let (body, paths) = MessageAttachments.split(got[0].text)
+        XCTAssertEqual(body, "この画面を見て")
+        XCTAssertEqual(paths.count, 2)
+        XCTAssertTrue(got[0].text.hasPrefix("この画面を見て\n\n添付: \(dir.path)/"), "AppModel.send() と同じ形")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: paths[0])), jpeg)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: paths[1])), png)
+        XCTAssertTrue(paths[0].hasSuffix(".jpg"))
+        XCTAssertTrue(paths[1].hasSuffix(".png"))
+        let name = URL(fileURLWithPath: paths[0]).deletingPathExtension().lastPathComponent
+        XCTAssertNotNil(UUID(uuidString: name), "名付けは Mac で貼った画像と同じ uuid")
+        XCTAssertEqual(name, name.lowercased())
+        // 写真だけの依頼は本文が `添付:` の行だけ
+        XCTAssertTrue(got[1].text.hasPrefix("添付: \(dir.path)/"))
+        XCTAssertEqual(MessageAttachments.split(got[1].text).body, "")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).count, 3, "取れなかった分は残さない")
+
+        // 中継が r3 を出し直し、写真が取れるようになったら渡す
+        relay.blobs["gone"] = jpeg
+        relay.requests = [RelayRequest(id: "r3", tantoID: "k", text: "写真が取れない", attachments: ["gone"])]
+        await sync.run(now: J.t("2026-12-05T02:02:30Z"), snapshot: { .init(tantos: [], convs: [:]) },
+                       deliver: { got.append($0); return true })
+        XCTAssertEqual(got.map(\.id), ["r1", "r2", "r3"])
+        XCTAssertEqual(relay.delivered, ["r1", "r2", "r3"])
+
+        // 会話に渡せなかったら保存した写真も消す（次の回に取り直す）
+        relay.requests = [RelayRequest(id: "r4", tantoID: "k", text: "x", attachments: ["a1"])]
+        await sync.run(now: J.t("2026-12-05T02:05:00Z"), snapshot: { .init(tantos: [], convs: [:]) }, deliver: { _ in false })
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).count, 4)
+        XCTAssertEqual(relay.delivered.last, "r3")
+    }
+
+    func testComposeAndExtension() {
+        XCTAssertEqual(MessageAttachments.compose("  直して \n", paths: ["/a.jpg", "/b.png"]), "直して\n\n添付: /a.jpg\n添付: /b.png")
+        XCTAssertEqual(MessageAttachments.compose("", paths: ["/a.jpg"]), "添付: /a.jpg")
+        XCTAssertEqual(MessageAttachments.compose("そのまま", paths: []), "そのまま")
+        XCTAssertEqual(MessageAttachments.fileExtension(for: Data([0xFF, 0xD8, 0xFF])), "jpg")
+        XCTAssertEqual(MessageAttachments.fileExtension(for: Data([0x89, 0x50, 0x4E, 0x47])), "png")
+        XCTAssertEqual(MessageAttachments.fileExtension(for: Data([0, 0, 0, 0x18] + Array("ftypheic".utf8))), "heic")
+    }
+
     /// 状態と会話は変わったときだけ写す（担当ごと）
     @MainActor
     func testMirrorStateAndConvOnlyWhenChanged() async throws {
@@ -250,6 +311,8 @@ final class FakeRelay: RelayTransport {
     var convs: [String: [RelayItem]] = [:]
     var puts: [(path: String, body: Data)] = []
     var failWith: Int?
+    /// GET /mac/attachments/:id の中身（無い id は 404）
+    var blobs: [String: Data] = [:]
 
     func send(_ method: String, _ path: String, body: Data?) async throws -> (status: Int, data: Data) {
         if let failWith { return (failWith, Data()) }
@@ -270,6 +333,10 @@ final class FakeRelay: RelayTransport {
                 convs[String(path.dropFirst("/mac/conv/".count))] = try JSONDecoder().decode(C.self, from: body ?? Data()).items
                 puts.append((path, body ?? Data()))
                 return (200, Data(#"{"ok":true}"#.utf8))
+            }
+            if method == "GET", path.hasPrefix("/mac/attachments/") {
+                guard let d = blobs[String(path.dropFirst("/mac/attachments/".count))] else { return (404, Data()) }
+                return (200, d)
             }
             if method == "POST", path.hasPrefix("/mac/requests/"), path.hasSuffix("/delivered") {
                 delivered.append(String(path.dropFirst("/mac/requests/".count).dropLast("/delivered".count)))

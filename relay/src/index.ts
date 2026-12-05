@@ -3,10 +3,13 @@
 //   Mac（MAC_TOKEN）   PUT  /mac/state                 担当の一覧と状態をまとめて上書き
 //                      PUT  /mac/conv/:id              担当の会話（表示用の項目・直近の分）。中身が変われば rev を進める
 //                      GET  /mac/requests              未受け取りの依頼を返し、受け取り済みにする（Mac の最終接続も更新）
-//                      POST /mac/requests/:id/delivered 会話に渡した
+//                      POST /mac/requests/:id/delivered 会話に渡した（添えた写真もここで消す）
+//                      GET  /mac/attachments/:id       依頼に添えた写真の中身（image/jpeg などのバイト列）
 //   iPhone（PHONE_TOKEN） GET  /phone/state             担当の一覧＋Mac の最終接続
 //                      GET  /phone/conv/:id?rev=n      変わっていなければ {unchanged:true}
-//                      POST /phone/requests            {tanto_id, text, client_id} → {id}（client_id で二重送信を1件に）
+//                      POST /phone/requests            {tanto_id, text, client_id, attachments?: [{mime, data(base64)}]} → {id}
+//                                                      （client_id で二重送信を1件に。写真は最大4枚・1枚 1.2MB まで・超えたら 413。
+//                                                        写真があれば text は空でよい。依頼と写真は1回の POST でまとめて入れる）
 //                      GET  /phone/requests?tanto=id   自分の依頼の状態（送信中／届いた）
 //
 // 鍵: Authorization: Bearer <合言葉>。Mac の口は MAC_TOKEN だけ、iPhone の口は PHONE_TOKEN だけを通す。
@@ -36,6 +39,12 @@ export const KEEP_DAYS = 7;
 const MAX_TEXT = 20000;
 const MAX_ITEMS_JSON = 900_000;
 const MAX_TANTO = 90; // D1 は1文に束ねられる値が100個まで（NOT IN の分）
+/** 1つの依頼に添えられる写真の数 */
+export const MAX_ATTACHMENTS = 4;
+/** 写真1枚の大きさの上限（バイト）。base64 にして約 1.6MB ＝ D1 の1行（2MB）に収まる */
+export const MAX_ATTACHMENT_BYTES = 1_200_000;
+const MIMES = new Set(["image/jpeg", "image/png"]);
+const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -45,6 +54,7 @@ const json = (body: unknown, status = 200) =>
 const unauthorized = () => json({ error: "unauthorized" }, 401);
 const bad = (why: string) => json({ error: why }, 400);
 const notFound = () => json({ error: "not found" }, 404);
+const tooLarge = (why: string) => json({ error: why }, 413);
 
 /** 時間一定の比較。期待値が未設定・空なら必ず false */
 export async function tokenMatches(header: string | null, expected: string | undefined): Promise<boolean> {
@@ -92,6 +102,7 @@ export async function handle(req: Request, env: Env, now: Date = new Date()): Pr
     if (m === "GET" && parts[1] === "requests" && parts.length === 2) return pickRequests(db, now);
     if (m === "POST" && parts[1] === "requests" && parts[3] === "delivered" && parts.length === 4)
       return delivered(db, parts[2], now);
+    if (m === "GET" && parts[1] === "attachments" && parts.length === 3) return getAttachment(db, parts[2]);
     return notFound();
   }
 
@@ -162,6 +173,10 @@ async function pickRequests(db: RelayDB, now: Date) {
   const reoffer = iso(new Date(now.getTime() - REOFFER_SECONDS * 1000));
   const old = iso(new Date(now.getTime() - KEEP_DAYS * 86400 * 1000));
   await db.prepare("DELETE FROM requests WHERE delivered_at IS NOT NULL AND delivered_at < ?").bind(old).run();
+  // 渡し終えた・消えた依頼の写真が残っていれば掃除する（delivered で消し損ねた分）
+  await db.prepare(
+    `DELETE FROM attachments WHERE request_id NOT IN (SELECT id FROM requests WHERE delivered_at IS NULL)`,
+  ).run();
   const { results } = await db.prepare(
     `SELECT id, tanto_id, text, created_at FROM requests
      WHERE delivered_at IS NULL AND (picked_at IS NULL OR picked_at < ?)
@@ -170,17 +185,44 @@ async function pickRequests(db: RelayDB, now: Date) {
   if (results.length) {
     await db.batch(results.map((r) => db.prepare("UPDATE requests SET picked_at = ? WHERE id = ?").bind(at, r.id)));
   }
-  return json({ requests: results });
+  // 写真の id 一覧（依頼の中の順）。LIMIT 50 なので束ねる値は100個に収まる
+  const ids = results.map((r) => r.id);
+  const atts = new Map<string, string[]>();
+  if (ids.length) {
+    const { results: rows } = await db.prepare(
+      `SELECT id, request_id FROM attachments WHERE request_id IN (${ids.map(() => "?").join(",")}) ORDER BY request_id, idx`,
+    ).bind(...ids).all<{ id: string; request_id: string }>();
+    for (const a of rows) atts.set(a.request_id, [...(atts.get(a.request_id) ?? []), a.id]);
+  }
+  return json({ requests: results.map((r) => ({ ...r, attachments: atts.get(r.id) ?? [] })) });
 }
 
 async function delivered(db: RelayDB, id: string, now: Date) {
   const row = await db.prepare("SELECT id, delivered_at FROM requests WHERE id = ?").bind(id).first<{ delivered_at: string | null }>();
   if (!row) return notFound();
   if (!row.delivered_at) {
-    await db.prepare("UPDATE requests SET delivered_at = ?, picked_at = COALESCE(picked_at, ?) WHERE id = ?")
-      .bind(iso(now), iso(now), id).run();
+    await db.batch([
+      db.prepare("UPDATE requests SET delivered_at = ?, picked_at = COALESCE(picked_at, ?) WHERE id = ?")
+        .bind(iso(now), iso(now), id),
+      // Mac が手元に保存してから delivered を返すので、写真はもう要らない
+      db.prepare("DELETE FROM attachments WHERE request_id = ?").bind(id),
+    ]);
   }
   return json({ ok: true });
+}
+
+async function getAttachment(db: RelayDB, id: string) {
+  if (!ID.test(id)) return bad("添付の id が違います");
+  const row = await db.prepare("SELECT mime, data_b64 FROM attachments WHERE id = ?").bind(id)
+    .first<{ mime: string; data_b64: string }>();
+  if (!row) return notFound();
+  const bin = atob(row.data_b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Response(bytes, {
+    status: 200,
+    headers: { "content-type": row.mime, "content-length": String(bytes.length), "cache-control": "no-store" },
+  });
 }
 
 // ---------------- iPhone ----------------
@@ -206,7 +248,10 @@ async function postRequest(req: Request, db: RelayDB, now: Date) {
   const body = await readJSON(req);
   const tanto = body?.tanto_id, text = body?.text, client = body?.client_id;
   if (!isStr(tanto, 100) || !ID.test(tanto)) return bad("tanto_id がありません");
-  if (typeof text !== "string" || !text.trim() || text.length > MAX_TEXT) return bad("text がありません");
+  const parsed = parseAttachments(body?.attachments);
+  if (parsed instanceof Response) return parsed;
+  // 写真があれば本文は空でよい
+  if (typeof text !== "string" || text.length > MAX_TEXT || (!text.trim() && !parsed.length)) return bad("text がありません");
   if (!isStr(client, 100)) return bad("client_id がありません");
   const dup = await db.prepare("SELECT id, created_at FROM requests WHERE client_id = ?").bind(client)
     .first<{ id: string; created_at: string }>();
@@ -216,18 +261,46 @@ async function postRequest(req: Request, db: RelayDB, now: Date) {
   const id = crypto.randomUUID();
   const at = iso(now);
   // 同時に同じ client_id が来たら UNIQUE で片方が無視される（INSERT OR IGNORE）→ 残った方を返す
-  await db.prepare(
-    "INSERT OR IGNORE INTO requests (id, client_id, tanto_id, text, created_at) VALUES (?, ?, ?, ?, ?)",
-  ).bind(id, client, tanto, text, at).run();
+  // 依頼と写真を1つの束で入れる。写真は「この id の依頼が入ったときだけ」入れる
+  //（同時に同じ client_id が来て依頼が無視された側の写真を、宙に浮かせない）
+  await db.batch([
+    db.prepare(
+      "INSERT OR IGNORE INTO requests (id, client_id, tanto_id, text, created_at, attachments) VALUES (?, ?, ?, ?, ?, ?)",
+    ).bind(id, client, tanto, text, at, parsed.length),
+    ...parsed.map((a, i) => db.prepare(
+      `INSERT INTO attachments (id, request_id, idx, mime, data_b64, bytes, created_at)
+       SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM requests WHERE id = ? AND client_id = ?)`,
+    ).bind(crypto.randomUUID(), id, i, a.mime, a.data, a.bytes, at, id, client)),
+  ]);
   const row = await db.prepare("SELECT id, created_at FROM requests WHERE client_id = ?").bind(client)
     .first<{ id: string; created_at: string }>();
   return json({ id: row?.id ?? id, created_at: row?.created_at ?? at, duplicate: row?.id !== id }, 201);
 }
 
+type AttachmentIn = { mime: string; data: string; bytes: number };
+
+/** 添付の形を確かめる。無ければ []・形が違えば 400・多すぎる／大きすぎれば 413 */
+function parseAttachments(v: unknown): AttachmentIn[] | Response {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) return bad("attachments の形が違います");
+  if (v.length > MAX_ATTACHMENTS) return tooLarge(`写真は ${MAX_ATTACHMENTS} 枚までです`);
+  const out: AttachmentIn[] = [];
+  for (const a of v) {
+    const mime = a?.mime ?? "image/jpeg", data = a?.data;
+    if (!MIMES.has(mime) || typeof data !== "string" || !data) return bad("写真の形が違います");
+    // 大きさは中身を開く前に文字数で見る（base64 は 4文字で 3バイト）
+    const bytes = Math.floor(data.length / 4) * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+    if (bytes > MAX_ATTACHMENT_BYTES) return tooLarge("写真が大きすぎます");
+    if (data.length % 4 !== 0 || !B64.test(data)) return bad("写真の形が違います");
+    out.push({ mime, data, bytes });
+  }
+  return out;
+}
+
 async function phoneRequests(db: RelayDB, tanto: string | null) {
   if (!tanto || !ID.test(tanto)) return bad("tanto がありません");
   const { results } = await db.prepare(
-    `SELECT id, client_id, tanto_id, text, created_at, picked_at, delivered_at FROM requests
+    `SELECT id, client_id, tanto_id, text, created_at, picked_at, delivered_at, attachments FROM requests
      WHERE tanto_id = ? ORDER BY created_at DESC, id DESC LIMIT 30`,
   ).bind(tanto).all();
   return json({ requests: results });

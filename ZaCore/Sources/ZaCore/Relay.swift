@@ -80,17 +80,18 @@ public struct RelayItem: Codable, Equatable {
     }
 }
 
-/// iPhone から届いた依頼（GET /mac/requests）
+/// iPhone から届いた依頼（GET /mac/requests）。attachments は添えた写真の id（中身は GET /mac/attachments/:id）
 public struct RelayRequest: Codable, Equatable {
     public var id: String
     public var tantoID: String
     public var text: String
     public var createdAt: String?
+    public var attachments: [String]?
 
-    enum CodingKeys: String, CodingKey { case id, tantoID = "tanto_id", text, createdAt = "created_at" }
+    enum CodingKeys: String, CodingKey { case id, tantoID = "tanto_id", text, createdAt = "created_at", attachments }
 
-    public init(id: String, tantoID: String, text: String, createdAt: String? = nil) {
-        self.id = id; self.tantoID = tantoID; self.text = text; self.createdAt = createdAt
+    public init(id: String, tantoID: String, text: String, createdAt: String? = nil, attachments: [String]? = nil) {
+        self.id = id; self.tantoID = tantoID; self.text = text; self.createdAt = createdAt; self.attachments = attachments
     }
 }
 
@@ -245,6 +246,8 @@ public final class RelaySync {
 
     let transport: RelayTransport
     let handledURL: URL?
+    /// iPhone の写真を置く場所（Mac で貼った画像と同じ `<stateDir>/attachments`）。nil なら写真つきの依頼は渡さない
+    let attachmentsDir: URL?
     public private(set) var handled: [String]
     private var lastState: Data?
     private var lastConv: [String: Data] = [:]
@@ -255,9 +258,10 @@ public final class RelaySync {
     /// 最後の失敗（画面には出さない・調べるとき用。合言葉は入らない）
     public private(set) var lastError: String?
 
-    public init(transport: RelayTransport, handledURL: URL?) {
+    public init(transport: RelayTransport, handledURL: URL?, attachmentsDir: URL? = nil) {
         self.transport = transport
         self.handledURL = handledURL
+        self.attachmentsDir = attachmentsDir
         handled = handledURL.flatMap { JSONIO.read([String].self, from: $0) } ?? []
     }
 
@@ -298,7 +302,12 @@ public final class RelaySync {
         guard let list = try? JSONDecoder().decode(List.self, from: data) else { throw RelayError.badResponse }
         for r in list.requests {
             if !handled.contains(r.id) {
-                guard deliver(r) else { continue }
+                // 写真つきなら先に取ってきて保存し、本文に `添付: <パス>` を積む。取れなければ delivered にせず次の回に
+                guard let ready = await fetchAttachments(r) else { continue }
+                guard deliver(ready.request) else {
+                    for u in ready.files { try? FileManager.default.removeItem(at: u) }
+                    continue
+                }
                 remember(r.id)
             }
             let (s2, _) = try await transport.send("POST", "/mac/requests/\(r.id)/delivered", body: nil)
@@ -331,6 +340,34 @@ public final class RelaySync {
             guard s4 == 200 else { throw RelayError.status(s4) }
             lastConv[t.id] = d
         }
+    }
+
+    /// 依頼に添えた写真を取ってきて attachmentsDir に `<uuid>.jpg`（Mac で貼った画像と同じ名付け・拡張子は中身に合わせる）で保存し、
+    /// 本文の末尾に `添付: <パス>` を積んだ依頼を返す。1枚でも取れなければ保存した分を消して nil
+    private func fetchAttachments(_ r: RelayRequest) async -> (request: RelayRequest, files: [URL])? {
+        let ids = r.attachments ?? []
+        guard !ids.isEmpty else { return (r, []) }
+        guard let dir = attachmentsDir else { return nil }
+        var files: [URL] = []
+        func fail() -> (request: RelayRequest, files: [URL])? {
+            for u in files { try? FileManager.default.removeItem(at: u) }
+            return nil
+        }
+        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) } catch { return fail() }
+        for id in ids {
+            guard id.range(of: "^[A-Za-z0-9_.-]{1,100}$", options: .regularExpression) != nil,
+                  let (st, data) = try? await transport.send("GET", "/mac/attachments/\(id)", body: nil),
+                  st == 200, !data.isEmpty else {
+                lastError = "写真を取れませんでした"
+                return fail()
+            }
+            let url = dir.appendingPathComponent("\(UUID().uuidString.lowercased()).\(MessageAttachments.fileExtension(for: data))")
+            do { try data.write(to: url, options: .atomic) } catch { return fail() }
+            files.append(url)
+        }
+        var out = r
+        out.text = MessageAttachments.compose(r.text, paths: files.map(\.path))
+        return (out, files)
     }
 
     private func remember(_ id: String) {
