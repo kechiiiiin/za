@@ -75,6 +75,14 @@ public struct Transcript {
     /// result ごとの（時刻, API 換算の目安）
     public private(set) var costs: [(at: Date?, usd: Double)] = []
     public private(set) var turn = 0
+    /// 最後に何か動いた時刻（依頼・指示役・作業者の中の assistant／user の行）。「最後の動き」に使う
+    public private(set) var lastActivityAt: Date?
+    /// 最上位（指示役）の最後の動きの時刻（依頼・assistant・user の行）
+    public private(set) var lastTopAt: Date?
+    /// いまの依頼の中で、下位（作業者の中・parent_tool_use_id つき）が最後に動いた時刻
+    public private(set) var lastSubAt: Date?
+    /// いまの依頼の中で、下位が最後に使った道具の短い日本語（「DaVinci を操作」など）
+    public private(set) var lastSubTool: String?
 
     private var seq = 0
     private var lastTime: Date?
@@ -144,6 +152,9 @@ public struct Transcript {
             lastRequestAt = at
             turn += 1
             workersInTurn = 0
+            lastSubAt = nil
+            lastSubTool = nil
+            if let at { lastActivityAt = at; lastTopAt = at }
         case "za-inject":
             // フックが走っている最中に受け箱から差し込んだ依頼。新しい依頼として数えない
             // （turn・lastRequestSeq・lastRequestAt は進めない。同じターンの中に並べるだけ）
@@ -151,6 +162,7 @@ public struct Transcript {
             if let at { lastTime = at }
             addDaySeparator(at)
             items.append(Transcript.requestItem(obj, at: at, injected: true))
+            if let at { lastActivityAt = at; lastTopAt = at }
         case "za-restart":
             let at = (obj["at"] as? String).flatMap(ZaTime.parse) ?? lastTime
             items.append(.restart(at: at))
@@ -168,6 +180,7 @@ public struct Transcript {
         case "assistant":
             guard let msg = obj["message"] as? [String: Any],
                   let content = msg["content"] as? [[String: Any]] else { return }
+            noteActivity(parent: parent)
             for c in content {
                 let ctype = c["type"] as? String
                 if parent == nil {
@@ -204,12 +217,15 @@ public struct Transcript {
                 } else if let parent, ctype == "tool_use", (c["name"] as? String) == "SubagentHandback",
                           let input = c["input"] as? [String: Any], let m = input["message"] as? String {
                     workers[parent]?.result = m
+                } else if parent != nil, ctype == "tool_use", let name = c["name"] as? String {
+                    lastSubTool = WorkingLine.toolText(name: name, input: c["input"] as? [String: Any] ?? [:])
                 }
             }
         case "stream_event":
             guard parent == nil, let event = obj["event"] as? [String: Any] else { return }
             ingestStreamEvent(event)
         case "user":
+            noteActivity(parent: parent)
             guard parent == nil, let msg = obj["message"] as? [String: Any],
                   let content = msg["content"] as? [[String: Any]] else { return }
             for c in content where (c["type"] as? String) == "tool_result" {
@@ -236,6 +252,13 @@ public struct Transcript {
         default:
             break
         }
+    }
+
+    /// assistant／user の行が来たら、最後の動きの時刻を進める（時刻の無い行は進めない）
+    private mutating func noteActivity(parent: String?) {
+        guard let at = lastTime else { return }
+        lastActivityAt = at
+        if parent == nil { lastTopAt = at } else { lastSubAt = at }
     }
 
     private mutating func ingestSystem(_ obj: [String: Any]) {

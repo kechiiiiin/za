@@ -18,12 +18,15 @@ struct ConversationScreen: View {
                             Text("まだ会話はありません").font(.system(size: 12)).foregroundStyle(Theme.gray2)
                                 .frame(maxWidth: .infinity).padding(.top, 12)
                         }
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in itemView(item) }
+                        ForEach(Array(items.filter { $0.k != "working" }.enumerated()), id: \.offset) { _, item in itemView(item) }
                         ForEach(bubbles) { b in
                             meBubble(b.text)
                             caption(b.caption, color: b.phase == .failed ? Theme.waitText : Theme.gray2)
                         }
-                        if tanto?.status == "running" {
+                        // 作業中の行（Mac の runner が生きている間）があればそれを、無ければ走っている間「考えています」
+                        if let w = ConvRules.working(items) {
+                            workingRow(w)
+                        } else if tanto?.status == "running" {
                             HStack(spacing: 6) {
                                 ProgressView().controlSize(.mini).tint(Theme.accent)
                                 Text("考えています…").font(.system(size: 12)).foregroundStyle(Theme.gray)
@@ -91,6 +94,22 @@ struct ConversationScreen: View {
             .padding(.horizontal, 10)
         default:
             EmptyView()
+        }
+    }
+
+    /// 「作業者が動いています · 最後の動き 1分前 · DaVinci を操作」。長く動きが無ければ控えめに「止まっているかも」
+    private func workingRow(_ i: PhoneItem) -> some View {
+        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+            let w = ConvRules.workingText(i, now: ctx.date)
+            HStack(alignment: .center, spacing: 6) {
+                if w.stale {
+                    Text("…").font(.system(size: 12)).foregroundStyle(Theme.gray2)
+                } else {
+                    ProgressView().controlSize(.mini).tint(Theme.accent)
+                }
+                Text(w.text).font(.system(size: 12)).foregroundStyle(w.stale ? Theme.gray2 : Theme.gray)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

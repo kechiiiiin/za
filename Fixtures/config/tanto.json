@@ -5,6 +5,7 @@
   {"id": "slide", "name": "スライド", "workdir": "/tmp", "rules": ["common.md"], "handoff": "hestia/projects/スライド・引き継ぎ.md"},
   {"id": "za", "name": "座", "workdir": "/tmp", "rules": ["common.md"], "handoff": "hestia/projects/座・引き継ぎ.md"},
   {"id": "tayori", "name": "便り", "workdir": "/tmp", "rules": ["common.md"]},
+  {"id": "radio", "name": "いつまじラジオ", "workdir": "/tmp", "rules": ["common.md"]},
   {"id": "techou", "name": "手帖", "workdir": "/tmp", "rules": ["common.md"]},
   {"id": "otosata", "name": "音沙汰", "workdir": "/tmp", "rules": ["common.md", "_new.md"]}
 ]

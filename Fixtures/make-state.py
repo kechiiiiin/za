@@ -135,6 +135,31 @@ S["hestia-0003"] = turn("2026-11-30T03:00:00Z", "年末の大掃除の分担を�
     "去年の分担を見ますわね。", [],
     "換気扇はご自身、窓は子どもたち、冷蔵庫は空にする日を先に決めますわ。me/年末の大掃除 に書きました。", "2026-11-30T03:02:00Z", 0.2)
 
+# いつまじラジオ: 指示役は作業者を裏で走らせ（run_in_background）、返事を締めた（result が出た）が、
+# runner（claude）は作業者を待って生きている。作業者の中（parent_tool_use_id つき）は DaVinci を動かし続けている
+def sub_tool(at, parent, i, name, input_): return {"type": "assistant", "timestamp": at, "parent_tool_use_id": parent,
+                                                   "message": {"role": "assistant", "content": [
+                                                       {"type": "tool_use", "id": i, "name": name, "input": input_}]}}
+def sub_result(at, parent, i, s): return {"type": "user", "timestamp": at, "parent_tool_use_id": parent,
+                                          "message": {"role": "user", "content": [
+                                              {"type": "tool_result", "tool_use_id": i, "content": [{"type": "text", "text": s}]}]}}
+S["radio"] = [
+    req("2026-12-05T01:58:00Z", "#44 を書き出して。21分あたりの雑談はカットで"), init(),
+    text("2026-12-05T01:58:20Z", "引き継ぎを読みましたわ。カットの範囲を確かめてから、作業者に書き出しを頼みますわね。"),
+    tool_use("2026-12-05T01:58:30Z", "rt1", "Bash", {"description": "素材の場所を確かめる", "command": "ls"}),
+    tool_result("2026-12-05T01:58:31Z", "rt1", "ep44.drp"),
+    {"type": "assistant", "timestamp": "2026-12-05T01:59:00Z", "parent_tool_use_id": None,
+     "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "w-r1", "name": "Agent",
+       "input": {"description": "#44 を書き出す", "prompt": "21:00〜21:40 を切って、いつもの設定で書き出す", "run_in_background": True}}]}},
+    tool_result("2026-12-05T01:59:01Z", "w-r1", "Async agent launched successfully."),
+    text("2026-12-05T01:59:10Z", "書き出しは作業者に任せましたわ。終わったらお知らせしますね。"),
+    result("書き出しは作業者に任せましたわ。終わったらお知らせしますね。", 0.4),
+    sub_tool("2026-12-05T02:02:00Z", "w-r1", "rs1", "mcp__DaVinci_Resolve__run_script", {"script": "cut 21:00-21:40"}),
+    sub_result("2026-12-05T02:02:05Z", "w-r1", "rs1", "ok"),
+    sub_tool("2026-12-05T02:10:40Z", "w-r1", "rs2", "mcp__DaVinci_Resolve__run_script", {"script": "render status"}),
+    sub_result("2026-12-05T02:10:50Z", "w-r1", "rs2", "rendering 64%"),
+]
+
 # かけら帳のタスク（指示役が za-task で作った作業者の会話）。#3 は動いている・#2 は 10分前に済んだ
 S["kakera-cho-t2"] = [
     req("2026-12-05T01:48:00Z", "設定画面の「出すカレンダー」の並びを名前順にしてください。\n受け入れ条件: make unit が通る・make snap SCENE=settings の PNG で名前順。AGENTS.md を読み、日本語で報告"),
@@ -181,5 +206,5 @@ for key, lines in S.items():
     with open(os.path.join(OUT, f"{key}.jsonl"), "w") as f:
         for l in lines: f.write(json.dumps(l, ensure_ascii=False) + "\n")
 with open(os.path.join(OUT, "alive.txt"), "w") as f:
-    f.write("podcast\ntechou\nkakera-cho-t3\n")
+    f.write("podcast\ntechou\nkakera-cho-t3\nradio\n")
 print("wrote", len(S), "files to", OUT)

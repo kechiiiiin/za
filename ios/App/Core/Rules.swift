@@ -164,6 +164,36 @@ public enum ConvRules {
         return s
     }
 
+    /// 最後の動きからこれだけ過ぎたら「止まっているかも」（Mac の WorkingLine.staleAfter と同じ）
+    public static let workingStaleAfter: TimeInterval = 10 * 60
+
+    /// 末尾の作業中の行（k == "working"）。「作業者が動いています · 最後の動き 1分前 · DaVinci を操作」
+    /// Mac の ZaCore WorkingLine.text と同じ組み立て
+    public static func workingText(_ i: PhoneItem, now: Date) -> (text: String, stale: Bool) {
+        var parts = [i.running == true ? "作業者が動いています" : "動いています"]
+        var stale = false
+        if let at = ISO.parse(i.at) {
+            let sec = max(0, now.timeIntervalSince(at))
+            stale = sec >= workingStaleAfter
+            parts.append("最後の動き \(ago(sec))" + (stale ? "（止まっているかも）" : ""))
+        }
+        if let t = i.text, !t.isEmpty { parts.append(t) }
+        return (parts.joined(separator: " · "), stale)
+    }
+
+    /// たった今・3分前・1時間5分前
+    public static func ago(_ seconds: TimeInterval) -> String {
+        let m = Int(seconds / 60)
+        if m < 1 { return "たった今" }
+        if m < 60 { return "\(m)分前" }
+        return m % 60 == 0 ? "\(m / 60)時間前" : "\(m / 60)時間\(m % 60)分前"
+    }
+
+    /// 会話の末尾の作業中の行（無ければ nil）
+    public static func working(_ items: [PhoneItem]) -> PhoneItem? {
+        items.last.flatMap { $0.k == "working" ? $0 : nil }
+    }
+
     public static func noticeTitle(_ i: PhoneItem) -> String {
         i.number.map { "⚑ タスク #\($0) からの知らせ" } ?? "⚑ タスクからの知らせ"
     }

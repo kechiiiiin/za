@@ -3,6 +3,8 @@ import Foundation
 /// make snap の擬似データ（画面の絵「座 iPhone 版の画面」と同じ中身。作りもの）
 enum Demo {
     static let openID = "kakera-cho"
+    /// 作業中の会話（指示役は返事を締めたが、裏で作業者が動いている）
+    static let workingID = "radio"
 
     @MainActor
     static func store() -> Store {
@@ -12,7 +14,7 @@ enum Demo {
         s.tantos = [
             PhoneTanto(id: "kakera-cho", name: "かけら帳", status: "waiting", preview: "【確認待ち】写真の枠は灰色と白どちらにしますか"),
             PhoneTanto(id: "za", name: "座", status: "running", statusAt: ago(180), preview: "タスク #4 にしましたわ（文字の大きさ）", tasks: 1),
-            PhoneTanto(id: "radio", name: "いつまじラジオ", status: "done", statusAt: ago(3600 * 1.5), preview: "#44 のタイトル案を3つ出しましたわ"),
+            PhoneTanto(id: "radio", name: "いつまじラジオ", status: "running", statusAt: ago(60 * 14), preview: "書き出しは作業者に任せましたわ。終わったらお知らせしますね。"),
             PhoneTanto(id: "tayori", name: "便り", status: "idle", preview: "見出しの大きさを揃えましたわ"),
         ]
         s.serverNow = ago(0)
@@ -27,6 +29,14 @@ enum Demo {
             PhoneItem(k: "me", text: "灰色でいい、出して", phone: true),
             PhoneItem(k: "tools", count: 4, failed: 1),
             PhoneItem(k: "her", text: "灰色のまま TestFlight に出しますわね。"),
+        ]
+        s.convs[workingID] = [
+            PhoneItem(k: "sep", text: "12/5"),
+            PhoneItem(k: "me", text: "#44 を書き出して。21分あたりの雑談はカットで", phone: true),
+            PhoneItem(k: "her", text: "引き継ぎを読みましたわ。カットの範囲を確かめてから、作業者に書き出しを頼みますわね。"),
+            PhoneItem(k: "tools", count: 3),
+            PhoneItem(k: "her", text: "書き出しは作業者に任せましたわ。終わったらお知らせしますね。"),
+            PhoneItem(k: "working", text: "DaVinci を操作", at: ago(70), running: true),
         ]
         s.requests[openID] = [
             PhoneRequest(id: "r1", clientID: "c1", tantoID: openID, text: "灰色でいい、出して", createdAt: ago(300),

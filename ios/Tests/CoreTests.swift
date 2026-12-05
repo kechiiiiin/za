@@ -74,6 +74,18 @@ final class RulesTests: XCTestCase {
         XCTAssertEqual(ConvRules.noticeTitle(PhoneItem(k: "notice", number: 3)), "⚑ タスク #3 からの知らせ")
     }
 
+    func testWorkingLineAtTheEnd() {
+        let w = PhoneItem(k: "working", text: "DaVinci を操作", at: "2026-12-05T07:38:50Z", running: true)
+        XCTAssertEqual(ConvRules.working([PhoneItem(k: "her", text: "a"), w]), w)
+        XCTAssertNil(ConvRules.working([w, PhoneItem(k: "her", text: "a")]), "末尾にあるときだけ")
+        XCTAssertNil(ConvRules.working([PhoneItem(k: "her", text: "a")]), "Mac の runner が消えたら working は来ない")
+        XCTAssertEqual(ConvRules.workingText(w, now: now).text, "作業者が動いています · 最後の動き 1分前 · DaVinci を操作")
+        XCTAssertFalse(ConvRules.workingText(w, now: now).stale)
+        let old = PhoneItem(k: "working", at: "2026-12-05T07:28:00Z")
+        XCTAssertEqual(ConvRules.workingText(old, now: now).text, "動いています · 最後の動き 12分前（止まっているかも）")
+        XCTAssertTrue(ConvRules.workingText(old, now: now).stale)
+    }
+
     func testComposerDoesNotSendWhileComposingJapanese() {
         XCTAssertFalse(ComposerPolicy.canSend(text: "はいいろ", hasMarkedText: true))
         XCTAssertFalse(ComposerPolicy.canSend(text: "  \n", hasMarkedText: false))

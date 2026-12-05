@@ -31,7 +31,8 @@ public struct PhoneState: Codable, Equatable {
     public init(tantos: [PhoneTanto], macSeen: String?, now: String) { self.tantos = tantos; self.macSeen = macSeen; self.now = now }
 }
 
-/// 会話の表示用の項目（Mac が整えたもの）。k: sep / restart / me / her / tools / notice
+/// 会話の表示用の項目（Mac が整えたもの）。k: sep / restart / me / her / tools / notice /
+/// working（Mac の runner が生きている間だけ末尾に1つ。text＝直近の道具・at＝最後の動き・running＝作業者の動きがある）
 public struct PhoneItem: Codable, Equatable, Hashable {
     public var k: String
     public var text: String?

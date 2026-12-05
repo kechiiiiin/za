@@ -53,6 +53,9 @@ public enum StateRules {
     public static func state(of t: Transcript, pidAlive: Bool, now: Date = Date(),
                              doneFreshness: TimeInterval = doneFreshness) -> TantoState {
         guard let rq = t.lastRequestSeq else { return pidAlive ? .running(since: nil) : .idle }
+        // runner が生きている間は、result が出ていても動いている（指示役が返事を締めた後も、裏で走らせた
+        // 作業者を待って claude が残っている）。目印（【済み】など）で決めるのは runner が消えてから
+        if pidAlive { return .running(since: t.lastRequestAt) }
         if let rs = t.lastResultSeq, rs > rq {
             switch Marker.parse(t.lastResultText) {
             case .waiting(let what): return .waiting(what)
@@ -62,7 +65,7 @@ public enum StateRules {
             case nil: return .idle
             }
         }
-        return pidAlive ? .running(since: t.lastRequestAt) : .interrupted
+        return .interrupted
     }
 
     /// 順番待ちを送ってよいか（走っていないとき）
@@ -134,13 +137,104 @@ public struct WorkerRow: Equatable {
         // 終わりが無い: いまの依頼の中で runner が生きていれば作業中
         let current = w.turn == t.turn
         let resultAfter = (t.lastResultSeq ?? -1) > (t.lastRequestSeq ?? Int.max)
-        if current && pidAlive && !resultAfter {
+        // 裏で走る作業者は、指示役が返事を締めた（result の）後も runner が生きていれば作業中
+        if current && pidAlive && (!resultAfter || w.background) {
             return WorkerRow(id: w.id, number: w.number, title: w.title,
                              seconds: now.timeIntervalSince(start), phase: .working)
         }
         let until = (current ? t.lastResultAt : nil) ?? start
         return WorkerRow(id: w.id, number: w.number, title: w.title,
                          seconds: max(0, until.timeIntervalSince(start)), phase: .interrupted)
+    }
+}
+
+/// 会話の末尾に出す「作業中」の行。runner（claude）が生きていて、指示役は返事を締めた（result の後）か、
+/// 作業者の中が指示役より後に動いているときに出す。「考えています」の代わりに出す（重ねない）
+public struct WorkingLine: Equatable {
+    /// 最後の動きの時刻
+    public var lastAt: Date?
+    /// 直近の道具（作業者の中の tool_use を短い日本語に）
+    public var tool: String?
+    /// 作業者（下位）の動きがあるか。無ければ主語を付けずに「動いています」
+    public var byWorker: Bool
+
+    public init(lastAt: Date?, tool: String?, byWorker: Bool) {
+        self.lastAt = lastAt; self.tool = tool; self.byWorker = byWorker
+    }
+
+    /// 最後の動きからこれだけ過ぎたら「止まっているかも」と控えめに知らせる
+    public static let staleAfter: TimeInterval = 10 * 60
+
+    /// - midTurn: 指示役がまだ返事を締めていない間も、作業者の中の動きが新しければ出すか
+    ///   （指示役の会話＝作業者の行を出さない画面で true。ヘスティアの会話は作業者の行が出るので false）
+    public static func of(_ t: Transcript, pidAlive: Bool, midTurn: Bool = true) -> WorkingLine? {
+        guard pidAlive, let rq = t.lastRequestSeq else { return nil }
+        let resultAfter = (t.lastResultSeq ?? -1) > rq
+        let subNewer: Bool = {
+            guard let sub = t.lastSubAt else { return false }
+            return sub >= (t.lastTopAt ?? .distantPast)
+        }()
+        if resultAfter {
+            return WorkingLine(lastAt: t.lastActivityAt ?? t.lastRequestAt, tool: t.lastSubTool, byWorker: t.lastSubAt != nil)
+        }
+        if midTurn && subNewer {
+            return WorkingLine(lastAt: t.lastSubAt, tool: t.lastSubTool, byWorker: true)
+        }
+        return nil
+    }
+
+    public func isStale(now: Date) -> Bool {
+        guard let lastAt else { return false }
+        return now.timeIntervalSince(lastAt) >= WorkingLine.staleAfter
+    }
+
+    /// 「作業者が動いています · 最後の動き 1分前 · DaVinci を操作」
+    public func text(now: Date) -> String {
+        WorkingLine.text(byWorker: byWorker, lastAt: lastAt, tool: tool, now: now)
+    }
+
+    /// iPhone と同じ組み立て（ios/App/Core/Rules.swift の ConvRules.workingText と揃える）
+    public static func text(byWorker: Bool, lastAt: Date?, tool: String?, now: Date) -> String {
+        var parts = [byWorker ? "作業者が動いています" : "動いています"]
+        if let lastAt {
+            let sec = max(0, now.timeIntervalSince(lastAt))
+            var s = "最後の動き \(ago(sec))"
+            if sec >= staleAfter { s += "（止まっているかも）" }
+            parts.append(s)
+        }
+        if let tool, !tool.isEmpty { parts.append(tool) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// たった今・3分前・1時間5分前
+    public static func ago(_ seconds: TimeInterval) -> String {
+        let m = Int(seconds / 60)
+        if m < 1 { return "たった今" }
+        if m < 60 { return "\(m)分前" }
+        return m % 60 == 0 ? "\(m / 60)時間前" : "\(m / 60)時間\(m % 60)分前"
+    }
+
+    /// 道具の名前を短い日本語に。知っている MCP は「〜を操作」、よく使う道具は動詞＋対象、それ以外は名前そのまま
+    public static func toolText(name: String, input: [String: Any]) -> String {
+        let table: [(prefix: String, text: String)] = [
+            ("mcp__DaVinci_Resolve", "DaVinci を操作"),
+            ("mcp__claude-in-chrome__", "Chrome を操作"),
+            ("mcp__Claude_Browser__", "ブラウザを操作"),
+            ("mcp__computer-use__", "画面を操作"),
+            ("mcp__Claude_Code_iOS_Simulator__", "シミュレータを操作"),
+        ]
+        if let hit = table.first(where: { name.hasPrefix($0.prefix) }) { return hit.text }
+        func clip(_ s: String) -> String { s.count > 40 ? String(s.prefix(40)) + "…" : s }
+        switch name {
+        case "Bash", "Read", "Edit", "Write", "Grep", "Glob", "WebSearch", "WebFetch", "Skill":
+            let l = Transcript.toolLabel(name: name, input: input)
+            let summary = clip(l.summary.trimmingCharacters(in: .whitespacesAndNewlines))
+            return summary.isEmpty ? l.verb : "\(l.verb): \(summary)"
+        case "Agent", "Task":
+            return "作業者を呼ぶ"
+        default:
+            return name
+        }
     }
 }
 

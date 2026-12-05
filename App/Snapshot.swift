@@ -86,6 +86,11 @@ final class SnapRunner {
             // タスクを開いた画面: 指示役：… の吹き出し・直接の依頼・作業者の道具の行・入力欄の文言
             s.model.selection = .task("kakera-cho-t3")
         },
+        Scene(name: "working") { s in
+            // 指示役は返事を締めた（result の後）が、runner は生きていて作業者が DaVinci を動かしている:
+            // 左の一覧は「動いている」・会話の末尾に「作業者が動いています · 最後の動き 1分前 · DaVinci を操作」
+            s.model.selection = .tanto("radio")
+        },
         Scene(name: "flash") { s in
             s.memo.closePalette()
             s.memo.flashLines = [8]

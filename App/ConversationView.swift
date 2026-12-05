@@ -101,8 +101,12 @@ struct ConversationView: View {
         let rows = Self.displayRows(shown, transcript: t)
         let pending = model.pendingRequest[key]
         let working = task.map { model.taskPhase($0).isWorking } ?? st.isRunning
-        let showThinking = working && !t.isStreaming
-            && !toolRows.values.contains { $0.phase == .working }
+        let toolRunning = toolRows.values.contains { $0.phase == .working }
+        // 作業中の行: runner が生きていて、指示役が返事を締めた後（裏の作業者を待っている）か、作業者の中が動いている。
+        // 出すときは「考えています」を出さない（重ねない）
+        let workingLine = task == nil ? WorkingLine.of(t, pidAlive: alive, midTurn: model.currentTanto != nil) : nil
+        let showWorking = workingLine != nil && !t.isStreaming && !toolRunning
+        let showThinking = working && !t.isStreaming && !toolRunning && workingLine == nil
             && (model.currentTanto != nil || !workers.values.contains { $0.phase == .working })
         return GeometryReader { geo in
             ScrollViewReader { proxy in
@@ -139,6 +143,7 @@ struct ConversationView: View {
                             meBubble((body.isEmpty ? "" : body + "\n") + "（順番待ち）", attachments: atts, width: geo.size.width - 32)
                         }
                         if showThinking { thinkingRow(t) }
+                        if showWorking, let workingLine { workingRow(workingLine) }
                         Color.clear.frame(height: 1).id("bottom")
                     }
                     .padding(.horizontal, 16).padding(.vertical, 14)
@@ -158,6 +163,22 @@ struct ConversationView: View {
             Spinner(size: 13, color: Theme.accent)
             Text("考えています… \(Self.clock(seconds))")
                 .font(Theme.font(11)).foregroundStyle(Color(hex: 0xbbbbbb))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 「作業者が動いています · 最後の動き 1分前 · DaVinci を操作」。長く動きが無ければ控えめな色で「止まっているかも」
+    private func workingRow(_ w: WorkingLine) -> some View {
+        let stale = w.isStale(now: model.now)
+        return HStack(spacing: 5) {
+            if stale {
+                Text("…").font(Theme.font(11)).foregroundStyle(Theme.gray2).frame(width: 13)
+            } else {
+                Spinner(size: 13, color: Theme.accent)
+            }
+            Text(w.text(now: model.now))
+                .font(Theme.font(11)).foregroundStyle(stale ? Theme.gray2 : Theme.gray)
+                .lineLimit(1).truncationMode(.tail)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

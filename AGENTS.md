@@ -22,8 +22,9 @@ macOS アプリ。仕事ごとの「担当」（Claude Code の会話）とヘ�
 
 - 設定は `~/.config/za/config.json`（vaultRoot・rulesDir・stateDir・claudePath ほか）と `tanto.json`（担当の一覧）。**リポジトリに個人の在りか・名前・Team ID を書かない**（public）。`chrome: true` にすると、起こす claude（指示役・タスクの作業者の両方）に `--chrome`（Claude in Chrome 拡張）を足す。既定 false
 - 依頼 → `runner.sh <キー> <workdir> <決まり…> -- <依頼>`。出来事は `<stateDir>/<キー>.jsonl`（`za-request` → claude の stream-json → `za-exit`）、走っている間 `<キー>.pid`、会話 id は `<キー>.sid`
-- 状態は jsonl と pid だけから決まる: 実装中（依頼の後に result 無し・pid あり）／確認待ち（最後の result の最後の行が `【確認待ち】`）／済み（`【済み】`・旧 `【配布済み】`。12時間で待機に戻す）／待機／中断
+- 状態は jsonl と pid だけから決まる: 実装中（pid あり。result の後でも＝指示役が返事を締めても裏の作業者を待って claude が残っている間）／確認待ち（最後の result の最後の行が `【確認待ち】`）／済み（`【済み】`・旧 `【配布済み】`。12時間で待機に戻す）／待機／中断
 - タスクからの知らせ（za-request／za-inject の `"from":"task"`・受け箱のファイル名の `-task<番号>-`）は利用者の吹き出しではなく、中央寄せの知らせ行で出す
+- 作業中の行（`WorkingLine`）: pid が生きていて result の後（または作業者の中が指示役より後に動いている）とき、会話の末尾に「作業者が動いています · 最後の動き n分前 · 直近の道具」。10分動きが無ければ「（止まっているかも）」。「考えています」とは重ねない。中継へは末尾の `k: "working"`（text＝道具・at＝最後の動き）
 - 作業者の行 = 最上位の assistant の tool_use（Agent / Task）。終わり = 対応する tool_result（裏で走るものは task_updated）
 - **タスク**: キー `<担当>-t<番号>`・一覧は `~/.config/za/tasks/<担当>.json`（za-task が書き、座は読むだけ）・作業者は sonnet・workdir は担当と同じ。状態は jsonl と pid だけ（作業中／済み＝最後の依頼の後に result／中断）。左の一覧に出すのは動いているもの＋済んで30分以内。終わりの報告は runner（座が閉じていても）が `za-task finished` で指示役へ渡す。指示役の会話には作業者の行（Agent / Task）を出さない
 - メモ帳は `_memo`・`.git`・`.obsidian`・`.raw`・`.claude`・`.trash`（と `.` で始まるもの全般）を一覧・検索・⌘O に出さず、読みも書きもしない
@@ -35,7 +36,7 @@ macOS アプリ。仕事ごとの「担当」（Claude Code の会話）とヘ�
 - 渡し終えた依頼の id は `relay-handled.json` に覚える（中継が同じ依頼を出し直しても二度渡さない）。失敗は 3→6→…→60秒で間隔を空ける。合言葉はログ・知らせに出さない
 - 送り手 iphone は runner（`ZA_FROM=iphone`）と inbox-hook（ファイル名 `-iphone-`）が jsonl の za-request／za-inject に `"from": "iphone"` で残し、会話の吹き出しの下に「iPhone から」
 - 写すのは担当だけ（ヘスティア本人・タスクの会話は写さない）。JSON の形は `relay/src/index.ts`・`ZaCore/…/Relay.swift`・`ios/App/Core/Wire.swift` の3か所で揃える
-- iPhone 版の段取り: `make -C ios unit` → `make -C ios build` → `make -C ios snap`（`ios/build/snap/list.png`・`conv.png` を自分で開いて見る。撮ったらシミュレータを止める）。iOS のビルドは `ios/scripts/step.sh` の錠（かけら帳と同じ錠ファイル）で同時に1本
+- iPhone 版の段取り: `make -C ios unit` → `make -C ios build` → `make -C ios snap`（`ios/build/snap/list.png`・`conv.png`・`working.png` を自分で開いて見る。撮ったらシミュレータを止める）。iOS のビルドは `ios/scripts/step.sh` の錠（かけら帳と同じ錠ファイル）で同時に1本
 - 合言葉と URL は `make -C ios archive` が relay.json から `ios/Secrets.xcconfig`（gitignore）を作って Beta・Release にだけ埋める。Debug（シミュレータ）には入らない
 - 中継の deploy・secret 登録・TestFlight は指示役（初回の手順は README）
 
@@ -43,7 +44,7 @@ macOS アプリ。仕事ごとの「担当」（Claude Code の会話）とヘ�
 
 1. `make build`（xcodegen → xcodebuild）
 2. `make unit`（ZaCore のテスト。十数秒）
-3. `make snap` → `build/snap/*.png` を**自分で開いて**、配置・日本語・はみ出しを確かめる（overall・hestia・workers-parallel・waiting・memo-hidden・palette・running・inbox-pending・tasks-sidebar・task-notice・task-open・flash）
+3. `make snap` → `build/snap/*.png` を**自分で開いて**、配置・日本語・はみ出しを確かめる（overall・hestia・workers-parallel・waiting・memo-hidden・palette・running・inbox-pending・tasks-sidebar・task-notice・task-open・working・flash）
 4. runner や状態の決まり・za-task を触ったら `make e2e`（送る→座を終了→起こし直す→result で done／タスクの作成→報告）
 5. 入れ替えは `make install`（`~/Applications/za.app`）
 

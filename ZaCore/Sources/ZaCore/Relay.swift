@@ -59,7 +59,8 @@ public struct RelayTanto: Codable, Equatable {
 
 /// 会話の表示用の項目1つ（PUT /mac/conv/:id）。k で種類を分ける:
 /// sep（日付の区切り）・restart（会話を始め直した）・me（依頼）・her（指示役の言葉・全文）・
-/// tools（続いた道具の行をたたんだもの・件数）・notice（タスクの知らせ）
+/// tools（続いた道具の行をたたんだもの・件数）・notice（タスクの知らせ）・
+/// working（runner が生きている間だけ末尾に1つ。text＝直近の道具・at＝最後の動き・running＝作業者の動きがある）
 public struct RelayItem: Codable, Equatable {
     public var k: String
     public var text: String?
@@ -162,7 +163,13 @@ public enum RelayMirror {
             }
             i += 1
         }
-        return Array(out.suffix(limit))
+        out = Array(out.suffix(limit))
+        // 作業中の行（runner が生きている間だけ・いつも末尾）。最後の動きの「n分前」は iPhone が組み立てる
+        // （ここで文にすると1分ごとに会話を写し直すことになる）
+        if let w = WorkingLine.of(t, pidAlive: pidAlive) {
+            out.append(RelayItem(k: "working", text: w.tool, at: stamp(w.lastAt), running: w.byWorker ? true : nil))
+        }
+        return out
     }
 }
 
