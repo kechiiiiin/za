@@ -10,6 +10,7 @@
 #   ZA_NEW=1      会話を新しく始める（<キー>.new の目印があっても同じ）
 #   ZA_FROM=task  最初の依頼がタスクの作業者からの知らせ（ZA_FROM_TASK に番号）。za-request に from・task を残し、
 #                 座は利用者の吹き出しと分けて出す。claude には引き継がない
+#   ZA_FROM=iphone 最初の依頼が iPhone から中継を通って届いたもの。za-request に from: iphone を残す（座が「iPhone から」と出す）
 # 目印の行: {"type":"za-request",...,"text":依頼}・claude の stream-json・{"type":"za-exit","code":n}
 # 決まりは会話の最初に記録され --resume では差し替わらない。決まりを直したら会話を始め直す。
 #
@@ -91,6 +92,8 @@ if os.environ.get("ZA_FROM_") == "task":
         o["task"] = int(os.environ.get("ZA_FROM_TASK_") or 0)
     except ValueError:
         o["task"] = 0
+elif os.environ.get("ZA_FROM_") == "iphone":
+    o["from"] = "iphone"
 print(json.dumps(o, ensure_ascii=False))' >> "${log}"
     fi
 

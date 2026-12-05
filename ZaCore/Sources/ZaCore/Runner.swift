@@ -16,6 +16,8 @@ public enum RunnerLauncher {
         public var model: String? = nil
         /// タスクの作業者からの知らせとして渡す（タスクの番号）。runner が za-request に from:task を残す
         public var fromTask: Int? = nil
+        /// iPhone から中継を通って届いた依頼として渡す。runner が za-request に from:iphone を残す
+        public var fromPhone = false
 
         public init(runner: String, key: String, workdir: String, rules: [String], request: String,
                     config: ZaConfig, newSession: Bool = false, model: String? = nil) {
@@ -37,6 +39,8 @@ public enum RunnerLauncher {
             if newSession { env["ZA_NEW"] = "1" } else { env.removeValue(forKey: "ZA_NEW") }
             if let n = fromTask {
                 env["ZA_FROM"] = "task"; env["ZA_FROM_TASK"] = String(n)
+            } else if fromPhone {
+                env["ZA_FROM"] = "iphone"; env.removeValue(forKey: "ZA_FROM_TASK")
             } else {
                 env.removeValue(forKey: "ZA_FROM"); env.removeValue(forKey: "ZA_FROM_TASK")
             }

@@ -18,7 +18,8 @@ public struct LaunchRequest: Codable, Equatable {
     public var model: String?
     /// 会話を新しく始める（タスクの作り始め）
     public var newSession: Bool
-    /// 送り手。"task" ならタスクの作業者からの知らせ（会話では利用者の吹き出しと分けて出す）
+    /// 送り手。"task" ならタスクの作業者からの知らせ（会話では利用者の吹き出しと分けて出す）・
+    /// "iphone" なら iPhone から中継を通って届いた依頼（会話に「iPhone から」の印）
     public var from: String?
     /// from が "task" のときのタスクの番号
     public var task: Int?
@@ -31,6 +32,7 @@ public struct LaunchRequest: Codable, Equatable {
     }
 
     public var isFromTask: Bool { from == "task" }
+    public var isFromPhone: Bool { from == "iphone" }
 }
 
 /// 起こし依頼の置き場。書くのはふだん scripts/za-task（python）で、同じ形をここでも書ける（テスト用）
@@ -86,13 +88,15 @@ public enum LaunchDispatch {
                               now: Date = Date()) -> Outcome {
         if busy(r.key) {
             do {
-                try inbox.add(r.key, text: r.request, at: now, fromTask: r.isFromTask ? (r.task ?? 0) : nil)
+                try inbox.add(r.key, text: r.request, at: now, fromTask: r.isFromTask ? (r.task ?? 0) : nil,
+                              fromPhone: r.isFromPhone)
                 return .inbox
             } catch { return .failed("受け箱に書けません: \(error)") }
         }
         var job = RunnerLauncher.Job(runner: runner, key: r.key, workdir: r.workdir, rules: r.rules,
                                      request: r.request, config: config, newSession: r.newSession, model: r.model)
         if r.isFromTask { job.fromTask = r.task ?? 0 }
+        job.fromPhone = r.isFromPhone
         do {
             try FileManager.default.createDirectory(at: config.stateURL, withIntermediateDirectories: true)
             try launch(job)

@@ -93,7 +93,7 @@ final class RunnerTests: XCTestCase {
             for l in tail.poll().lines { t.ingest(line: l) }
             return t.injectedCount == 1
         }, "za-inject が現れない")
-        XCTAssertTrue(t.items.contains { if case .request(let text, _, let injected) = $0 { return injected && text?.contains("途中で届いた依頼です") == true } else { return false } })
+        XCTAssertTrue(t.items.contains { if case .request(let text, _, let injected, _) = $0 { return injected && text?.contains("途中で届いた依頼です") == true } else { return false } })
 
         XCTAssertTrue(wait(15) {
             for l in tail.poll().lines { t.ingest(line: l) }

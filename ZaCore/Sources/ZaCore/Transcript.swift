@@ -6,7 +6,8 @@ public enum ConvItem: Equatable {
     case separator(String)
     /// 依頼主の依頼。段階1（leader.sh）の依頼は本文が残っていないので nil。
     /// injected: 走っている最中にフックが受け箱から差し込んだ依頼（za-inject）。同じターンの中で並ぶ
-    case request(text: String?, at: Date?, injected: Bool = false)
+    /// phone: iPhone から中継を通って届いた依頼（za-request／za-inject の from が "iphone"）
+    case request(text: String?, at: Date?, injected: Bool = false, phone: Bool = false)
     /// 指示役の言葉（最上位の assistant の text）
     case assistant(text: String, at: Date?)
     /// 作業者の行（Agent / Task の tool_use id）
@@ -109,7 +110,7 @@ public struct Transcript {
     /// フックが途中で差し込んだ依頼（za-inject）の件数。送信の仮の吹き出しをいつ消すかの合図に使う
     public var injectedCount: Int {
         items.reduce(0) { acc, item in
-            if case .request(_, _, let injected) = item, injected { return acc + 1 }
+            if case .request(_, _, let injected, _) = item, injected { return acc + 1 }
             return acc
         }
     }
@@ -121,7 +122,7 @@ public struct Transcript {
             let n = (obj["task"] as? Int) ?? (obj["task"] as? String).flatMap { Int($0) }
             return .taskNotice(number: n == 0 ? nil : n, text: text ?? "", at: at, injected: injected)
         }
-        return .request(text: text, at: at, injected: injected)
+        return .request(text: text, at: at, injected: injected, phone: (obj["from"] as? String) == "iphone")
     }
 
     public mutating func ingest(line: String) {

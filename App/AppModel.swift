@@ -88,6 +88,8 @@ final class AppModel: ObservableObject {
     private var lastPollAt: Date = .distantPast
     var statusFile: URL?
     var onStateChange: ((String, TantoState) -> Void)?
+    /// 中継（iPhone）との行き来。relay.json があるときだけ
+    private(set) var relay: RelaySync?
 
     init(config: ZaConfig, store: ConfigStore, clock: @escaping () -> Date = Date.init,
          aliveOverride: ((String) -> Bool)? = nil, runnerPath: String) {
@@ -108,6 +110,9 @@ final class AppModel: ObservableObject {
         threads = threadStore.load()
         if threads.isEmpty, let t = try? threadStore.create(now: now) { threads = [t] }
         selection = tantos.first.map { .tanto($0.id) } ?? .hestia(threads[0].key)
+        if let s = store.loadRelay(), let t = HTTPRelayTransport(settings: s) {
+            relay = RelaySync(transport: t, handledURL: store.relayHandledURL)
+        }
         poll(initial: true)
     }
 
@@ -127,9 +132,53 @@ final class AppModel: ObservableObject {
     private func tick() {
         let n = clock()
         let anyRunning = allKeys.contains { feeds[$0]?.alive == true || feeds[$0]?.lastState?.isRunning == true }
+        relayTick(n)
         guard anyRunning || n.timeIntervalSince(lastPollAt) >= 1 else { return }
         lastPollAt = n
         poll(initial: false)
+    }
+
+    // MARK: - 中継（iPhone）
+
+    /// 数秒ごとに中継と行き来する（背景で・失敗したら間隔を空けてやり直す。座の画面は待たせない）
+    private func relayTick(_ n: Date) {
+        guard let relay, relay.isDue(n) else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await relay.run(now: n, snapshot: { self.relaySnapshot() }, deliver: { self.deliverFromPhone($0) })
+        }
+    }
+
+    /// 中継に写すもの: 担当だけ（ヘスティア本人の会話・タスクの会話は写さない）
+    func relaySnapshot() -> RelaySync.Snapshot {
+        var convs: [String: [RelayItem]] = [:]
+        let list = tantos.map { t -> RelayTanto in
+            let tr = transcript(t.id)
+            convs[t.id] = RelayMirror.items(tr, now: now, pidAlive: alive(t.id))
+            return RelayMirror.tanto(t, state: state(t.id), runningTasks: runningTaskCount(t.id), transcript: tr)
+        }
+        return RelaySync.Snapshot(tantos: list, convs: convs)
+    }
+
+    /// iPhone からの依頼を、入力欄から送ったのと同じ経路で渡す（走っていれば受け箱・止まっていれば同じ会話で起こす）
+    func deliverFromPhone(_ r: RelayRequest) -> Bool {
+        guard let t = tantos.first(where: { $0.id == r.tantoID }) else { return false }
+        let req = LaunchRequest(key: t.id, workdir: t.workdir, rules: t.effectiveRules(rulesDir: config.rulesURL),
+                                request: r.text, from: "iphone", created: now)
+        switch LaunchDispatch.handle(req, config: config, runner: runnerPath, inbox: inbox,
+                                     busy: { [unowned self] in self.busy($0) }, now: now) {
+        case .launched:
+            feed(t.id).launchedAt = now
+            feed(t.id).alive = true
+            revision += 1
+            return true
+        case .inbox:
+            revision += 1
+            return true
+        case .failed(let why):
+            notice = why
+            return false
+        }
     }
 
     var allKeys: [String] { tantos.map(\.id) + threads.map(\.key) + taskKeys }
@@ -256,13 +305,15 @@ final class AppModel: ObservableObject {
             guard now.timeIntervalSince(since) >= 2 else { continue }
             strandedSince[key] = nil
             for f in files {
+                let phone = Inbox.fromPhone(f.lastPathComponent)
                 guard let (text, fromTask) = inbox.take(f) else { continue }
                 if fromTask == nil, pendingRequest[key] != nil {
                     // 仮の吹き出しは、起こし直した依頼（za-request）が現れたら消す
                     pendingInjectedBaseline[key] = nil
                     pendingTurn[key] = feed(key).transcript.turn
                 }
-                let req = launchRequest(key, text, fromTask: fromTask)
+                var req = launchRequest(key, text, fromTask: fromTask)
+                if phone && fromTask == nil { req.from = "iphone" }
                 _ = try? launchStore.write(req, at: now)
             }
         }

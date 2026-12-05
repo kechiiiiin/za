@@ -59,12 +59,13 @@ public struct Inbox {
     public func deliveredDir(_ key: String) -> URL { dir(key).appendingPathComponent("delivered") }
 
     /// 原子的に書く（一時名で書いて rename）。
-    /// fromTask を渡すとタスクの作業者からの知らせ（名前に `-task<番号>-` を入れて送り手の区別を残す）
+    /// fromTask を渡すとタスクの作業者からの知らせ（名前に `-task<番号>-` を入れて送り手の区別を残す）。
+    /// fromPhone は iPhone から中継を通って届いた依頼（名前に `-iphone-`）
     @discardableResult
-    public func add(_ key: String, text: String, at: Date = Date(), fromTask: Int? = nil) throws -> URL {
+    public func add(_ key: String, text: String, at: Date = Date(), fromTask: Int? = nil, fromPhone: Bool = false) throws -> URL {
         let d = dir(key)
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
-        let from = fromTask.map { "task\($0)-" } ?? ""
+        let from = fromTask.map { "task\($0)-" } ?? (fromPhone ? "iphone-" : "")
         let name = "\(Inbox.stamp(at))-\(from)\(UUID().uuidString.lowercased()).txt"
         let final = d.appendingPathComponent(name)
         let tmp = d.appendingPathComponent(".\(name).tmp")
@@ -81,6 +82,11 @@ public struct Inbox {
         guard let r = name.range(of: #"-task([0-9]+)-[0-9a-f]{8}-"#, options: .regularExpression) else { return nil }
         let digits = name[r].dropFirst(5).prefix { $0.isNumber }
         return Int(digits)
+    }
+
+    /// 受け箱のファイル名から: iPhone から中継を通って届いた依頼か
+    public static func fromPhone(_ name: String) -> Bool {
+        name.range(of: #"-iphone-[0-9a-f]{8}-"#, options: .regularExpression) != nil
     }
 
     /// まだ拾われていない受け箱のファイル（古い順・利用者もタスクも）

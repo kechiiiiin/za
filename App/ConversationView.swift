@@ -293,7 +293,7 @@ struct ConversationView: View {
         case .restart:
             Text("── 新しい会話（覚えは引き継ぎページから読み直す）──").font(Theme.font(10.5)).foregroundStyle(Color(hex: 0xaaaaaa))
                 .frame(maxWidth: .infinity).padding(.vertical, 4)
-        case .request(let text, _, let injected):
+        case .request(let text, _, let injected, let phone):
             VStack(alignment: .trailing, spacing: 2) {
                 if let text {
                     let (body, atts) = MessageAttachments.split(text)
@@ -301,8 +301,10 @@ struct ConversationView: View {
                 } else {
                     meBubble("（依頼の本文は記録されていません）", width: width)
                 }
-                if injected {
-                    Text("作業の途中で渡しました").font(Theme.font(10.5)).foregroundStyle(Theme.gray2)
+                if injected || phone {
+                    Text([phone ? "iPhone から" : nil, injected ? "作業の途中で渡しました" : nil]
+                        .compactMap { $0 }.joined(separator: " · "))
+                        .font(Theme.font(10.5)).foregroundStyle(Theme.gray2)
                         .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 4)
                 }
             }

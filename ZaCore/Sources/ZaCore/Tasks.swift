@@ -150,7 +150,7 @@ public enum LeaderConversation {
 public enum TaskConversation {
     public static func split(_ items: [ConvItem]) -> (lead: String?, rest: [ConvItem]) {
         guard let i = items.firstIndex(where: { if case .request = $0 { return true } else { return false } }),
-              case .request(let text, _, _) = items[i] else { return (nil, items) }
+              case .request(let text, _, _, _) = items[i] else { return (nil, items) }
         let rest = items[..<i].filter { if case .separator = $0 { return false } else { return true } } + items[(i + 1)...]
         return (text ?? "", Array(rest))
     }

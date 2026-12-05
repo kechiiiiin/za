@@ -161,7 +161,7 @@ final class LaunchTests: XCTestCase {
                          J.inject("2026-12-05T02:06:30Z", "利用者の途中の依頼")])
         let kinds = t.items.compactMap { item -> String? in
             switch item {
-            case .request(_, _, let inj): return inj ? "req+" : "req"
+            case .request(_, _, let inj, _): return inj ? "req+" : "req"
             case .taskNotice(let n, _, _, let inj): return "task\(n ?? 0)" + (inj ? "+" : "")
             default: return nil
             }
@@ -232,7 +232,7 @@ final class LaunchTests: XCTestCase {
         let t = J.parse([try String(contentsOf: state.appendingPathComponent("lead2.jsonl"), encoding: .utf8)])
         let kinds = t.items.compactMap { item -> String? in
             switch item {
-            case .request(let text, _, let inj): return (inj ? "req+" : "req") + ":" + (text ?? "")
+            case .request(let text, _, let inj, _): return (inj ? "req+" : "req") + ":" + (text ?? "")
             case .taskNotice(let n, _, _, let inj): return "task\(n ?? 0)" + (inj ? "+" : "")
             default: return nil
             }
