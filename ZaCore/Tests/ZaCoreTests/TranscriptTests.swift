@@ -113,6 +113,86 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(t.turn, 1)
     }
 
+    func testToolUseAppearsAsToolRowAndMatchesResult() {
+        let t = J.parse([
+            J.req("2026-12-05T02:00:00Z", "直して"),
+            J.toolUse("2026-12-05T02:00:01Z", id: "toolu_b1", name: "Bash", input: ["description": "make build", "command": "make build"]),
+            J.toolResult("2026-12-05T02:00:10Z", "toolu_b1", "build: ok"),
+        ])
+        XCTAssertEqual(t.items.last, .tool(id: "toolu_b1"))
+        let row = ToolRow.rows(t, now: J.t("2026-12-05T02:01:00Z"), pidAlive: true)[0]
+        XCTAssertEqual(row, ToolRow(id: "toolu_b1", icon: "⚙", verb: "コマンド", summary: "make build", phase: .finished))
+        XCTAssertEqual(t.tools["toolu_b1"]?.result, "build: ok")
+    }
+
+    func testToolUseLabelsPerKind() {
+        XCTAssertEqual(Transcript.toolLabel(name: "Read", input: ["file_path": "/a/b/AGENTS.md"]).summary, "AGENTS.md")
+        XCTAssertEqual(Transcript.toolLabel(name: "Read", input: ["file_path": "/a/b/AGENTS.md"]).verb, "読む")
+        XCTAssertEqual(Transcript.toolLabel(name: "Edit", input: ["file_path": "/x/App/Y.swift"]).verb, "書き換え")
+        XCTAssertEqual(Transcript.toolLabel(name: "Write", input: ["file_path": "/x/App/Y.swift"]).verb, "書く")
+        XCTAssertEqual(Transcript.toolLabel(name: "Grep", input: ["pattern": "foo"]).summary, "foo")
+        XCTAssertEqual(Transcript.toolLabel(name: "Skill", input: ["skill": "wiki"]).verb, "スキル")
+    }
+
+    func testToolUseStillRunningThenFailed() {
+        let lines = [
+            J.req("2026-12-05T02:00:00Z", "直して"),
+            J.toolUse("2026-12-05T02:00:01Z", id: "toolu_e1", name: "Edit", input: ["file_path": "/x/A.swift"]),
+        ]
+        let running = J.parse(lines)
+        XCTAssertEqual(ToolRow.rows(running, now: J.t("2026-12-05T02:00:30Z"), pidAlive: true)[0].phase, .working)
+
+        let failed = J.parse(lines + [J.toolResult("2026-12-05T02:00:05Z", "toolu_e1", "エラー", isError: true)])
+        XCTAssertEqual(ToolRow.rows(failed, now: J.t("2026-12-05T02:00:30Z"), pidAlive: true)[0].phase, .failed)
+    }
+
+    func testAgentAndTaskStillGoThroughWorkerNotTool() {
+        let t = J.parse([J.req("2026-12-05T02:00:00Z", "a"), J.agents("2026-12-05T02:00:01Z", [("w1", "一つ目")])])
+        XCTAssertEqual(t.items.last, .worker(id: "w1"))
+        XCTAssertTrue(t.tools.isEmpty)
+    }
+
+    func testStreamingTextDeltaAccumulatesThenFinalizesWithoutDuplicate() {
+        var t = Transcript(timeZone: J.tokyo)
+        for l in [J.req("2026-12-05T02:00:00Z", "書いて")] { t.ingest(line: l) }
+        t.ingest(line: J.streamMessageStart("2026-12-05T02:00:01Z"))
+        t.ingest(line: J.streamTextDelta("2026-12-05T02:00:01Z", "引き継ぎ"))
+        XCTAssertTrue(t.isStreaming)
+        XCTAssertEqual(t.items.last, .assistant(text: "引き継ぎ", at: J.t("2026-12-05T02:00:01Z")))
+        t.ingest(line: J.streamTextDelta("2026-12-05T02:00:02Z", "を読みましたわ。"))
+        XCTAssertEqual(t.items.last, .assistant(text: "引き継ぎを読みましたわ。", at: J.t("2026-12-05T02:00:02Z")))
+        let countWhileStreaming = t.items.count
+        // 完成版が届く → 置き換わる（二重に出さない）
+        t.ingest(line: J.text("2026-12-05T02:00:03Z", "引き継ぎを読みましたわ。作業者に頼みますわね。"))
+        XCTAssertFalse(t.isStreaming)
+        XCTAssertEqual(t.items.count, countWhileStreaming, "積んでいる間と完成版の置き換えで件数は変わらない")
+        XCTAssertEqual(t.items.last, .assistant(text: "引き継ぎを読みましたわ。作業者に頼みますわね。", at: J.t("2026-12-05T02:00:03Z")))
+    }
+
+    func testStreamEventIgnoredByStateRulesAndOldJsonlStillWorks() {
+        let withStream = J.parse([
+            J.req("2026-12-05T02:00:00Z", "a"), J.streamMessageStart("2026-12-05T02:00:01Z"),
+            J.streamTextDelta("2026-12-05T02:00:01Z", "x"), J.text("2026-12-05T02:00:02Z", "x"),
+            J.result("【済み】x"), J.exit("2026-12-05T02:01:00Z"),
+        ])
+        let withoutStream = J.parse([
+            J.req("2026-12-05T02:00:00Z", "a"), J.text("2026-12-05T02:00:02Z", "x"),
+            J.result("【済み】x"), J.exit("2026-12-05T02:01:00Z"),
+        ])
+        let now = J.t("2026-12-05T02:10:00Z")
+        XCTAssertEqual(StateRules.state(of: withStream, pidAlive: false, now: now),
+                       StateRules.state(of: withoutStream, pidAlive: false, now: now))
+    }
+
+    func testSubAgentStreamEventsAreIgnored() {
+        var t = Transcript(timeZone: J.tokyo)
+        for l in [J.req("2026-12-05T02:00:00Z", "a"), J.agents("2026-12-05T02:00:01Z", [("w1", "一つ目")])] { t.ingest(line: l) }
+        let before = t.items.count
+        t.ingest(line: J.streamTextDelta("2026-12-05T02:00:02Z", "作業者の独り言", parent: "w1"))
+        XCTAssertEqual(t.items.count, before, "parent 付きの stream_event は無視する")
+        XCTAssertFalse(t.isStreaming)
+    }
+
     func testTailReadsOnlyClosedLines() throws {
         let dir = J.tempDir()
         let u = dir.appendingPathComponent("k.jsonl")

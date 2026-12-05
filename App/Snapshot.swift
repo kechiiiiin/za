@@ -52,6 +52,12 @@ final class SnapRunner {
             s.memo.query = "余白"
             s.memo.runSearch()
         },
+        Scene(name: "running") { s in
+            s.memo.closePalette()
+            s.model.expandedWorkers = []
+            s.model.expandedToolGroups = []
+            s.model.selection = .tanto("techou")
+        },
         Scene(name: "flash") { s in
             s.memo.closePalette()
             s.memo.flashLines = [8]

@@ -47,6 +47,13 @@ def done(at, tid, s): return {"type": "user", "timestamp": at, "parent_tool_use_
 def result(s, cost): return {"type": "result", "subtype": "success", "result": s, "total_cost_usd": cost, "session_id": "sess"}
 def exit_(at): return {"type": "za-exit", "key": "k", "at": at, "code": 0}
 def init(): return {"type": "system", "subtype": "init", "session_id": "sess"}
+def tool_use(at, i, name, input_): return {"type": "assistant", "timestamp": at, "parent_tool_use_id": None,
+                                           "message": {"role": "assistant", "content": [
+                                               {"type": "tool_use", "id": i, "name": name, "input": input_}]}}
+def tool_result(at, i, s, is_error=False): return {"type": "user", "timestamp": at, "parent_tool_use_id": None,
+                                                    "message": {"role": "user", "content": [
+                                                        {"type": "tool_result", "tool_use_id": i, "is_error": is_error,
+                                                         "content": [{"type": "text", "text": s}]}]}}
 
 def turn(reqat, reqtext, opening, workers, closing, endat, cost):
     lines = [req(reqat, reqtext), init(), text(bump(reqat, 20), opening)]
@@ -92,6 +99,26 @@ S["za"] = turn("2026-12-05T01:40:00Z", "確認待ちのカードをもう少し�
     "引き継ぎを読みましたわ。色だけの直しなので作業者1人で足ります。",
     [("w-z1", "確認待ちの色を濃く", "BadgeView の確認待ちの色を濃く。make snap で確かめる", "2026-12-05T01:41:00Z", "2026-12-05T01:42:35Z", "Theme.swift の色を変更\nmake snap → PNG\ncommit 1b0c3d2")],
     "座の新しい版を入れ替えましたわ。\n【済み】0.1.1", "2026-12-05T01:52:00Z", 0.58)
+S["techou"] = (
+    [req("2026-12-05T01:00:00Z", "ログを整理して直して"), init(),
+     text(bump("2026-12-05T01:00:00Z", 20), "引き継ぎを読みましたわ。道具をいくつか使いますわね。"),
+     tool_use(bump("2026-12-05T01:00:21Z", 0), "tu1", "Bash", {"description": "ログを確認", "command": "ls logs"}),
+     tool_result("2026-12-05T01:00:22Z", "tu1", "2026-12-04.log\n2026-12-05.log"),
+     tool_use("2026-12-05T01:00:23Z", "tu2", "Read", {"file_path": "logs/2026-12-05.log"}),
+     tool_result("2026-12-05T01:00:24Z", "tu2", "[ERROR] 12:00 timeout\n[INFO] 12:01 retry\n[ERROR] 12:02 timeout"),
+     tool_use("2026-12-05T01:00:25Z", "tu3", "Grep", {"pattern": "ERROR"}),
+     tool_result("2026-12-05T01:00:26Z", "tu3", "3件見つかった"),
+     tool_use("2026-12-05T01:00:27Z", "tu4", "Edit", {"file_path": "logs/cleanup.py"}),
+     tool_result("2026-12-05T01:00:28Z", "tu4", "直した"),
+     tool_use("2026-12-05T01:00:29Z", "tu5", "Bash", {"description": "make unit", "command": "make unit"}),
+     tool_result("2026-12-05T01:00:30Z", "tu5", "51 passed"),
+     text("2026-12-05T01:00:40Z", "整理しましたわ。\n【済み】20261205.0900"),
+     result("整理しましたわ。\n【済み】20261205.0900", 0.3), exit_("2026-12-05T01:00:41Z")]
+    + [req("2026-12-05T02:08:00Z", "続けて、重複したログも消して"),
+       text("2026-12-05T02:08:10Z", "続きを見ますわね。"),
+       tool_use("2026-12-05T02:08:15Z", "tu6", "Bash", {"description": "重複チェック", "command": "make dupcheck"}),
+       tool_result("2026-12-05T02:08:40Z", "tu6", "3件の重複を見つけた"),
+       tool_use("2026-12-05T02:08:45Z", "tu7", "Edit", {"file_path": "logs/cleanup.py"})])
 S["tayori"] = turn("2026-11-29T02:00:00Z", "X タブの動画をアプリ内で再生したい",
     "引き継ぎを読みましたわ。作業者に頼みますわね。",
     [("w-t1", "X の動画をアプリ内で再生", "AVPlayer で再生する", "2026-11-29T02:01:00Z", "2026-11-29T02:09:53Z", "AVPlayer で再生\ncommit 4d2e8f1")],
@@ -114,5 +141,5 @@ for key, lines in S.items():
     with open(os.path.join(OUT, f"{key}.jsonl"), "w") as f:
         for l in lines: f.write(json.dumps(l, ensure_ascii=False) + "\n")
 with open(os.path.join(OUT, "alive.txt"), "w") as f:
-    f.write("podcast\n")
+    f.write("podcast\ntechou\n")
 print("wrote", len(S), "files to", OUT)

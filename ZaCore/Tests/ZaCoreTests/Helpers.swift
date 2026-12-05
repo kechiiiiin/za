@@ -29,10 +29,22 @@ enum J {
                    "input": ["description": $0.desc, "prompt": "頼む中身: \($0.desc)", "run_in_background": background]]
               }]])
     }
-    static func toolResult(_ at: String, _ id: String, _ text: String) -> String {
+    static func toolResult(_ at: String, _ id: String, _ text: String, isError: Bool = false) -> String {
         json(["type": "user", "timestamp": at, "parent_tool_use_id": NSNull(),
-              "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": id,
+              "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": id, "is_error": isError,
                                                         "content": [["type": "text", "text": text]]]]]])
+    }
+    static func toolUse(_ at: String, id: String, name: String, input: [String: Any]) -> String {
+        json(["type": "assistant", "timestamp": at, "parent_tool_use_id": NSNull(),
+              "message": ["role": "assistant", "content": [["type": "tool_use", "id": id, "name": name, "input": input]]]])
+    }
+    static func streamTextDelta(_ at: String, _ piece: String, parent: String? = nil) -> String {
+        json(["type": "stream_event", "timestamp": at, "parent_tool_use_id": parent ?? NSNull(),
+              "event": ["type": "content_block_delta", "delta": ["type": "text_delta", "text": piece]]])
+    }
+    static func streamMessageStart(_ at: String, parent: String? = nil) -> String {
+        json(["type": "stream_event", "timestamp": at, "parent_tool_use_id": parent ?? NSNull(),
+              "event": ["type": "message_start"]])
     }
     static func subUser(_ at: String, parent: String) -> String {
         json(["type": "user", "timestamp": at, "parent_tool_use_id": parent,

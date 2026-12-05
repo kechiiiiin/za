@@ -54,13 +54,34 @@ print(json.dumps({"type": "za-request", "key": os.environ["ZA_KEY"], "sid": os.e
   if [ "${#rules[@]}" -gt 0 ]; then
     args+=(--append-system-prompt "$(cat "${rules[@]}")")
   fi
-  args+=(--output-format stream-json --verbose "${req}")
+  args+=(--output-format stream-json --verbose --include-partial-messages "${req}")
 
   local code=0
   cd "${workdir}" || code=97
   if [ "${code}" = 0 ]; then
-    "${ZA_CLAUDE:-claude}" "${args[@]}" >> "${log}" 2>> "${state}/${key}.err.log" < /dev/null
-    code=$?
+    # stream_event は文の断片（最上位の text_delta）だけ残す。thinking_delta・input_json_delta・
+    # 下位（作業者の中）の分・message_start/stop などは jsonl を太らせるだけなので書かない
+    "${ZA_CLAUDE:-claude}" "${args[@]}" < /dev/null 2>> "${state}/${key}.err.log" | python3 -u -c '
+import json, sys
+for line in sys.stdin:
+    s = line.rstrip("\n")
+    if not s:
+        continue
+    try:
+        obj = json.loads(s)
+    except Exception:
+        print(s, flush=True)
+        continue
+    if obj.get("type") == "stream_event":
+        event = obj.get("event") or {}
+        delta = event.get("delta") or {}
+        if (event.get("type") == "content_block_delta" and delta.get("type") == "text_delta"
+                and obj.get("parent_tool_use_id") is None):
+            print(s, flush=True)
+        continue
+    print(s, flush=True)
+' >> "${log}"
+    code="${PIPESTATUS[0]}"
   fi
   printf '{"type":"za-exit","key":"%s","at":"%s","code":%d}\n' "${key}" "$(date -u +%FT%TZ)" "${code}" >> "${log}"
 }

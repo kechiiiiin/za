@@ -71,25 +71,35 @@ struct ConversationView: View {
         let t = model.transcript(key)
         let alive = model.alive(key)
         let queued = model.queued(key)
+        let st = model.state(key)
         let workers = Dictionary(uniqueKeysWithValues: WorkerRow.rows(t, now: model.now, pidAlive: alive).map { ($0.id, $0) })
+        let toolRows = Dictionary(uniqueKeysWithValues: ToolRow.rows(t, now: model.now, pidAlive: alive).map { ($0.id, $0) })
+        let rows = Self.displayRows(t.items, transcript: t)
+        let pending = model.pendingRequest[key]
+        let showThinking = st.isRunning && !t.isStreaming && !toolRows.values.contains { $0.phase == .working }
         return GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        if t.items.isEmpty && queued.isEmpty {
+                        if t.items.isEmpty && queued.isEmpty && pending == nil {
                             Text(model.currentTanto?.rules.contains("_new.md") == true
                                  ? "まだ会話はありません。最初の会話で、何をする担当か・どこで作業するか・任せる範囲を一緒に決めます"
                                  : "まだ会話はありません。最初の依頼を書いてください")
                                 .font(Theme.font(10.5)).foregroundStyle(Color(hex: 0xaaaaaa))
                                 .frame(maxWidth: .infinity).padding(.top, 6)
                         }
-                        ForEach(Array(t.items.enumerated()), id: \.offset) { _, item in
-                            itemView(item, transcript: t, workers: workers, width: geo.size.width - 32)
+                        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                            rowView(row, transcript: t, workers: workers, tools: toolRows, width: geo.size.width - 32)
+                        }
+                        if let pending {
+                            let (body, atts) = MessageAttachments.split(pending)
+                            meBubble(body, attachments: atts, width: geo.size.width - 32)
                         }
                         ForEach(queued) { q in
                             let (body, atts) = MessageAttachments.split(q.text)
                             meBubble((body.isEmpty ? "" : body + "\n") + "（順番待ち）", attachments: atts, width: geo.size.width - 32)
                         }
+                        if showThinking { thinkingRow(t) }
                         Color.clear.frame(height: 1).id("bottom")
                     }
                     .padding(.horizontal, 16).padding(.vertical, 14)
@@ -99,6 +109,140 @@ struct ConversationView: View {
                 .onChange(of: t.items.count + queued.count) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
             }
         }
+    }
+
+    /// 「考えています… 0:12」。経過は直前の出来事（文・道具・作業者）から、なければ依頼から
+    private func thinkingRow(_ t: Transcript) -> some View {
+        let since = Self.lastEventTime(t) ?? model.now
+        let seconds = max(0, model.now.timeIntervalSince(since))
+        return Text("考えています… \(Self.clock(seconds))")
+            .font(Theme.font(11)).foregroundStyle(Color(hex: 0xbbbbbb))
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    static func clock(_ seconds: TimeInterval) -> String {
+        let s = max(0, Int(seconds.rounded()))
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    /// items の中で最後に起きたこと（文・道具・作業者）の時刻。無ければ依頼の時刻
+    static func lastEventTime(_ t: Transcript) -> Date? {
+        var at = t.lastRequestAt
+        for item in t.items {
+            switch item {
+            case .assistant(_, let d): if let d { at = d }
+            case .worker(let id):
+                if let w = t.workers[id] { at = w.end ?? w.start ?? at }
+            case .tool(let id):
+                if let c = t.tools[id] { at = c.end ?? c.start ?? at }
+            default: break
+            }
+        }
+        return at
+    }
+
+    // MARK: 道具の行のたたみ
+
+    /// 会話の並びを、道具の行はたたみも考えた表示の単位に直す
+    enum DisplayRow { case item(ConvItem); case tool(String); case toolMore([String], key: String); case toolFold([String], key: String) }
+
+    static func displayRows(_ items: [ConvItem], transcript t: Transcript) -> [DisplayRow] {
+        var rows: [DisplayRow] = []
+        var i = 0
+        while i < items.count {
+            guard case .tool(let firstID) = items[i] else { rows.append(.item(items[i])); i += 1; continue }
+            var ids: [String] = []
+            var j = i
+            while j < items.count, case .tool(let id) = items[j] { ids.append(id); j += 1 }
+            let runTurn = t.tools[firstID]?.turn ?? t.turn
+            let resultAfter = (t.lastResultSeq ?? -1) > (t.lastRequestSeq ?? Int.max)
+            let running = runTurn == t.turn && !resultAfter
+            let key = "g-\(firstID)"
+            if running {
+                if ids.count > 6 {
+                    rows.append(.toolMore(Array(ids.prefix(ids.count - 6)), key: key))
+                    rows += ids.suffix(6).map { .tool($0) }
+                } else {
+                    rows += ids.map { .tool($0) }
+                }
+            } else if ids.count > 3 {
+                rows.append(.toolFold(ids, key: key))
+            } else {
+                rows += ids.map { .tool($0) }
+            }
+            i = j
+        }
+        return rows
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: DisplayRow, transcript t: Transcript, workers: [String: WorkerRow],
+                         tools: [String: ToolRow], width: CGFloat) -> some View {
+        switch row {
+        case .item(let item):
+            itemView(item, transcript: t, workers: workers, width: width)
+        case .tool(let id):
+            if let r = tools[id] { toolRowView(r, call: t.tools[id]) }
+        case .toolMore(let ids, let key):
+            toolFoldView(ids, key: key, tools: tools, transcript: t, label: "ほか \(ids.count)件")
+        case .toolFold(let ids, let key):
+            toolFoldView(ids, key: key, tools: tools, transcript: t, label: "道具 \(ids.count)件")
+        }
+    }
+
+    private func toolFoldView(_ ids: [String], key: String, tools: [String: ToolRow], transcript t: Transcript, label: String) -> some View {
+        let open = model.expandedToolGroups.contains(key)
+        return VStack(alignment: .leading, spacing: 4) {
+            TextLink(title: open ? "▾ \(label)" : "▸ \(label)", color: Color(hex: 0x999999), size: 11) {
+                if open { model.expandedToolGroups.remove(key) } else { model.expandedToolGroups.insert(key) }
+            }
+            if open {
+                ForEach(ids, id: \.self) { id in
+                    if let r = tools[id] { toolRowView(r, call: t.tools[id]) }
+                }
+            }
+        }
+    }
+
+    /// 道具1行: 小さな印＋日本語の動詞＋要約。押すと tool_result の頭を見せる
+    private func toolRowView(_ row: ToolRow, call: ToolCall?) -> some View {
+        let open = model.expandedTools.contains(row.id)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(row.icon).font(Theme.font(11))
+                Text(row.verb).font(Theme.font(11)).foregroundStyle(Color(hex: 0x999999))
+                Text(row.summary).font(Theme.font(11)).foregroundStyle(Color(hex: 0x999999))
+                    .lineLimit(1).truncationMode(.middle)
+                switch row.phase {
+                case .working: Spinner()
+                case .finished: Text("✓").font(Theme.font(11)).foregroundStyle(Color(hex: 0xaaaaaa))
+                case .failed: Text("✗").font(Theme.font(11)).foregroundStyle(Theme.waitText)
+                case .interrupted: Text("中断").font(Theme.font(10.5)).foregroundStyle(Color(hex: 0xaaaaaa))
+                }
+                Spacer(minLength: 2)
+                if call?.result != nil || row.phase == .failed {
+                    TextLink(title: open ? "▾" : "▸", color: Color(hex: 0x999999), size: 11) {
+                        if open { model.expandedTools.remove(row.id) } else { model.expandedTools.insert(row.id) }
+                    }
+                }
+            }
+            if open {
+                Text(Self.toolDetail(call))
+                    .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Color(hex: 0x666666))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 6).padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.white))
+            }
+        }
+    }
+
+    /// tool_result の頭 20行ほど。長ければ「…」
+    static func toolDetail(_ c: ToolCall?) -> String {
+        guard let c, let r = c.result?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty else { return "（まだありません）" }
+        let lines = r.split(separator: "\n", omittingEmptySubsequences: false)
+        guard lines.count > 20 else { return r }
+        return lines.prefix(20).joined(separator: "\n") + "\n…"
     }
 
     @ViewBuilder
@@ -121,6 +265,8 @@ struct ConversationView: View {
             herBubble(text, width: width)
         case .worker(let id):
             if let row = workers[id] { workerView(row, worker: t.workers[id]) }
+        case .tool:
+            EmptyView() // displayRows() が先に .tool をたたみ／道具の行にしているので、ここには来ない
         }
     }
 

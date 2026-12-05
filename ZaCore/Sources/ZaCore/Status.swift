@@ -144,6 +144,33 @@ public struct WorkerRow: Equatable {
     }
 }
 
+/// 道具の行（走っている・済み・失敗）
+public struct ToolRow: Equatable {
+    public enum Phase: Equatable { case working, finished, failed, interrupted }
+    public var id: String
+    public var icon: String
+    public var verb: String
+    public var summary: String
+    public var phase: Phase
+
+    public static func rows(_ t: Transcript, now: Date, pidAlive: Bool) -> [ToolRow] {
+        t.orderedTools.map { row($0, transcript: t, now: now, pidAlive: pidAlive) }
+    }
+
+    public static func row(_ c: ToolCall, transcript t: Transcript, now: Date, pidAlive: Bool) -> ToolRow {
+        if c.end != nil {
+            return ToolRow(id: c.id, icon: c.icon, verb: c.verb, summary: c.summary,
+                           phase: c.isError ? .failed : .finished)
+        }
+        let current = c.turn == t.turn
+        let resultAfter = (t.lastResultSeq ?? -1) > (t.lastRequestSeq ?? Int.max)
+        if current && pidAlive && !resultAfter {
+            return ToolRow(id: c.id, icon: c.icon, verb: c.verb, summary: c.summary, phase: .working)
+        }
+        return ToolRow(id: c.id, icon: c.icon, verb: c.verb, summary: c.summary, phase: .interrupted)
+    }
+}
+
 public enum Usage {
     /// 今日の result の API 換算の目安を足す
     public static func today(_ transcripts: [Transcript], now: Date, calendar: Calendar = .current) -> Double {

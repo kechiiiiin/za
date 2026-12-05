@@ -10,8 +10,27 @@ public enum ConvItem: Equatable {
     case assistant(text: String, at: Date?)
     /// 作業者の行（Agent / Task の tool_use id）
     case worker(id: String)
+    /// 道具の行（Agent / Task 以外の、最上位の tool_use id）
+    case tool(id: String)
     /// 「会話を始め直す」
     case restart(at: Date?)
+}
+
+/// 最上位（parent_tool_use_id が null）の、Agent / Task 以外の tool_use 1件
+public struct ToolCall: Equatable {
+    public var id: String
+    /// 小さな印
+    public var icon: String
+    /// 日本語の動詞（「コマンド」「読む」「書き換え」など）
+    public var verb: String
+    /// ファイル名・パターンなど要約
+    public var summary: String
+    public var start: Date?
+    public var end: Date?
+    public var result: String?
+    public var isError: Bool
+    /// 何件目の依頼のときか
+    public var turn: Int
 }
 
 /// 作業者（指示役が Agent ツールで呼んだサブエージェント）
@@ -36,6 +55,9 @@ public struct Worker: Equatable {
 public struct Transcript {
     public private(set) var items: [ConvItem] = []
     public private(set) var workers: [String: Worker] = [:]
+    public private(set) var tools: [String: ToolCall] = [:]
+    /// 今まさに文が流れている最中（text_delta を積んでいて、完成版がまだ届いていない）
+    public private(set) var isStreaming = false
     public private(set) var lastRequestSeq: Int?
     public private(set) var lastRequestAt: Date?
     public private(set) var lastResultSeq: Int?
@@ -52,6 +74,8 @@ public struct Transcript {
     private var lastRequestDay: DateComponents?
     private var workersInTurn = 0
     private var taskToTool: [String: String] = [:]
+    private var streamIndex: Int?
+    private var streamBuffer = ""
     private let calendar: Calendar
 
     public init(timeZone: TimeZone = .current) {
@@ -69,6 +93,11 @@ public struct Transcript {
     /// 作業者を並びの順で
     public var orderedWorkers: [Worker] {
         items.compactMap { if case .worker(let id) = $0 { return workers[id] } else { return nil } }
+    }
+
+    /// 道具の行を並びの順で
+    public var orderedTools: [ToolCall] {
+        items.compactMap { if case .tool(let id) = $0 { return tools[id] } else { return nil } }
     }
 
     public mutating func ingest(line: String) {
@@ -111,7 +140,14 @@ public struct Transcript {
                 if parent == nil {
                     if ctype == "text", let text = c["text"] as? String,
                        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        items.append(.assistant(text: text, at: lastTime))
+                        if let idx = streamIndex, idx < items.count {
+                            items[idx] = .assistant(text: text, at: lastTime)
+                        } else {
+                            items.append(.assistant(text: text, at: lastTime))
+                        }
+                        streamIndex = nil
+                        streamBuffer = ""
+                        isStreaming = false
                     } else if ctype == "tool_use", let name = c["name"] as? String,
                               name == "Agent" || name == "Task", let id = c["id"] as? String {
                         let input = c["input"] as? [String: Any] ?? [:]
@@ -124,22 +160,39 @@ public struct Transcript {
                                        taskID: nil, failed: false, turn: turn, number: workersInTurn)
                         workers[id] = w
                         items.append(.worker(id: id))
+                    } else if ctype == "tool_use", let name = c["name"] as? String, name != "SubagentHandback",
+                              let id = c["id"] as? String {
+                        let input = c["input"] as? [String: Any] ?? [:]
+                        let label = Transcript.toolLabel(name: name, input: input)
+                        tools[id] = ToolCall(id: id, icon: label.icon, verb: label.verb, summary: label.summary,
+                                             start: lastTime, end: nil, result: nil, isError: false, turn: turn)
+                        items.append(.tool(id: id))
                     }
                 } else if let parent, ctype == "tool_use", (c["name"] as? String) == "SubagentHandback",
                           let input = c["input"] as? [String: Any], let m = input["message"] as? String {
                     workers[parent]?.result = m
                 }
             }
+        case "stream_event":
+            guard parent == nil, let event = obj["event"] as? [String: Any] else { return }
+            ingestStreamEvent(event)
         case "user":
             guard parent == nil, let msg = obj["message"] as? [String: Any],
                   let content = msg["content"] as? [[String: Any]] else { return }
             for c in content where (c["type"] as? String) == "tool_result" {
-                guard let id = c["tool_use_id"] as? String, var w = workers[id] else { continue }
-                if w.background { continue } // 裏で走る作業者は task_updated で終わりを知る
-                w.end = lastTime
-                if (c["is_error"] as? Bool) == true { w.failed = true }
-                if w.result == nil { w.result = Transcript.text(of: c["content"]) }
-                workers[id] = w
+                guard let id = c["tool_use_id"] as? String else { continue }
+                if var w = workers[id] {
+                    if w.background { continue } // 裏で走る作業者は task_updated で終わりを知る
+                    w.end = lastTime
+                    if (c["is_error"] as? Bool) == true { w.failed = true }
+                    if w.result == nil { w.result = Transcript.text(of: c["content"]) }
+                    workers[id] = w
+                } else if var tc = tools[id] {
+                    tc.end = lastTime
+                    if (c["is_error"] as? Bool) == true { tc.isError = true }
+                    if tc.result == nil { tc.result = Transcript.text(of: c["content"]) }
+                    tools[id] = tc
+                }
             }
         case "result":
             lastResultSeq = seq
@@ -181,6 +234,60 @@ public struct Transcript {
             }
         default:
             break
+        }
+    }
+
+    /// --include-partial-messages の文の断片。最上位（parent_tool_use_id が null）の text_delta だけ積む。
+    /// thinking_delta・input_json_delta などは捨てる。完成版の assistant が届いたら置き換えるので二重に出さない
+    private mutating func ingestStreamEvent(_ event: [String: Any]) {
+        switch event["type"] as? String {
+        case "message_start":
+            streamIndex = nil
+            streamBuffer = ""
+            isStreaming = false
+        case "content_block_delta":
+            guard let delta = event["delta"] as? [String: Any], delta["type"] as? String == "text_delta",
+                  let piece = delta["text"] as? String else { return }
+            streamBuffer += piece
+            if let idx = streamIndex, idx < items.count {
+                items[idx] = .assistant(text: streamBuffer, at: lastTime)
+            } else {
+                items.append(.assistant(text: streamBuffer, at: lastTime))
+                streamIndex = items.count - 1
+            }
+            isStreaming = true
+        default:
+            break
+        }
+    }
+
+    /// 道具の種類ごとの、小さな印・日本語の動詞・要約
+    static func toolLabel(name: String, input: [String: Any]) -> (icon: String, verb: String, summary: String) {
+        func last(_ key: String) -> String { ((input[key] as? String) as NSString?)?.lastPathComponent ?? "" }
+        switch name {
+        case "Bash":
+            let desc = input["description"] as? String
+            let cmd = (input["command"] as? String)?.split(separator: "\n").first.map(String.init)
+            return ("⚙", "コマンド", desc ?? cmd ?? "")
+        case "Read":
+            return ("📄", "読む", last("file_path"))
+        case "Edit":
+            return ("✎", "書き換え", last("file_path"))
+        case "Write":
+            return ("✎", "書く", last("file_path"))
+        case "Grep":
+            return ("🔍", "探す", (input["pattern"] as? String) ?? "")
+        case "Glob":
+            return ("🔍", "探す", (input["pattern"] as? String) ?? "")
+        case "WebSearch":
+            return ("🌐", "調べる", (input["query"] as? String) ?? "")
+        case "WebFetch":
+            return ("🌐", "調べる", (input["url"] as? String) ?? "")
+        case "Skill":
+            return ("🧩", "スキル", (input["skill"] as? String) ?? "")
+        default:
+            let arg = input.values.compactMap { $0 as? String }.first ?? ""
+            return ("▪", name, arg)
         }
     }
 

@@ -56,10 +56,14 @@ final class AppModel: ObservableObject {
     @Published var selection: Selection
     @Published var now: Date
     @Published var expandedWorkers: Set<String> = []
+    @Published var expandedTools: Set<String> = []
+    @Published var expandedToolGroups: Set<String> = []
     @Published var drafts: [String: String] = [:]
     @Published var attachments: [String: [URL]] = [:]
     @Published var ask: AskRequest?
     @Published var notice: String?
+    /// 送った直後、runner が za-request を書くまでの仮の吹き出し（現れたら消える。二重に出さない）
+    @Published var pendingRequest: [String: String] = [:]
     /// 何か読み直したら増やす（画面を描き直す合図）
     @Published var revision = 0
 
@@ -67,6 +71,8 @@ final class AppModel: ObservableObject {
     private var timer: Timer?
     private var tantoMtime: Date?
     private var notifyEnabled = false
+    private var pendingTurn: [String: Int] = [:]
+    private var lastPollAt: Date = .distantPast
     var statusFile: URL?
     var onStateChange: ((String, TantoState) -> Void)?
 
@@ -95,9 +101,18 @@ final class AppModel: ObservableObject {
         if notifications {
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.poll(initial: false) }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
         }
+    }
+
+    /// 走っている間は 0.3秒ごとに読み直す（文が流れるのを追いかける）。走っていなければ 1秒のまま
+    private func tick() {
+        let n = clock()
+        let anyRunning = allKeys.contains { feeds[$0]?.alive == true || feeds[$0]?.lastState?.isRunning == true }
+        guard anyRunning || n.timeIntervalSince(lastPollAt) >= 1 else { return }
+        lastPollAt = n
+        poll(initial: false)
     }
 
     var allKeys: [String] { tantos.map(\.id) + threads.map(\.key) }
@@ -117,6 +132,10 @@ final class AppModel: ObservableObject {
             let f = feed(key)
             if f.poll() { changed = true }
             f.alive = isAlive(key)
+            if let pt = pendingTurn[key], f.transcript.turn > pt {
+                pendingRequest[key] = nil
+                pendingTurn[key] = nil
+            }
             let s = state(key)
             if let prev = f.lastState, prev != s { stateChanged(key, from: prev, to: s) }
             f.lastState = s
@@ -200,6 +219,8 @@ final class AppModel: ObservableObject {
             revision += 1
             return
         }
+        pendingRequest[key] = body
+        pendingTurn[key] = feed(key).transcript.turn
         launch(key, body)
     }
 
