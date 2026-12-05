@@ -227,6 +227,7 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(wait(5) { PidFile.isAlive(stateDir: state, key: "lead2") })
         let inbox = Inbox(stateDir: state)
         try inbox.add("lead2", text: "タスク #7（z）が終わりました。", fromTask: 7)
+        Thread.sleep(forTimeInterval: 0.01)   // 受け箱の名前はミリ秒の時刻順。同じミリ秒だと順が名前の残りで決まる
         try inbox.add("lead2", text: "利用者の追加の依頼")
         XCTAssertTrue(wait(20) { !FileManager.default.fileExists(atPath: state.appendingPathComponent("lead2.pid").path) })
         let t = J.parse([try String(contentsOf: state.appendingPathComponent("lead2.jsonl"), encoding: .utf8)])

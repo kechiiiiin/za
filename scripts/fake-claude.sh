@@ -4,19 +4,24 @@
 #   FAKE_CLAUDE_END    最後の目印（既定 【済み】擬似 0.0.1）
 #   FAKE_SLEEP         途中（道具の tool_result の後、フックを呼ぶ前）にもう少し待つ秒数（既定 0）。
 #                      受け箱にテストが2件目を置く時間を作るためのもの
+#   FAKE_EOF_FILE・FAKE_LINGER  標準入力が閉じたらその印を置き、終わる前にもう少し待つ秒数（既定 0）
 #   --include-partial-messages が渡されたら、文の前に stream_event（text_delta 数個）と
 #   道具（Bash・Read）の tool_use/tool_result も出す
 #   --settings '<JSON>' が渡されたら、PostToolUse の後と Stop の前にそのフックの command を呼ぶ
 #   （座の inbox-hook.sh を本物の claude と同じ呼び方で擬似的に試す）
 # FAKE_CLAUDE_ARGS_FILE が立っていたら、渡された引数をそのまま1行ずつ書き出す（--chrome が渡るかのテスト用）
+# --input-format stream-json が渡されたら（runner はいつもこれ）、依頼を標準入力の user 行
+# （{"type":"user","message":{"role":"user","content":…}}）で1行ずつ読み、1行ごとに1ターン回して result を出す。
+# 標準入力が閉じたら終わる（exit 0）。渡されなければ最後の引数を依頼として1ターンだけ回す
 [ -n "${FAKE_CLAUDE_ARGS_FILE:-}" ] && printf '%s\n' "$@" > "${FAKE_CLAUDE_ARGS_FILE}"
-sid=""; prev=""; req=""; partial=0; settings=""
+sid=""; prev=""; req=""; partial=0; settings=""; stream_in=0
 for a in "$@"; do
   case "${prev}" in
     --session-id|--resume) sid="${a}" ;;
     --settings) settings="${a}" ;;
   esac
   [ "${a}" = "--include-partial-messages" ] && partial=1
+  [ "${prev}" = "--input-format" ] && [ "${a}" = "stream-json" ] && stream_in=1
   prev="${a}"; req="${a}"
 done
 d="${FAKE_CLAUDE_DELAY:-1}"
@@ -76,6 +81,9 @@ print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "session_id":
 
 echo "{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"$(pwd)\",\"session_id\":\"${sid}\"}"
 
+# 1ターン: 依頼（$req）を受けて、最後に result を出す
+turn() {
+  local req="$1"
 # 指示役のふり: 依頼に「【タスクにして】」があれば、Bash で za-task new を呼んでタスクを作り、すぐ終わる。
 # タイトルは目印の後ろの文（無ければ「擬似のタスク」）。担当 id は runner が export する ZA_KEY
 if [[ "${req}" == *"【タスクにして】"* ]]; then
@@ -101,7 +109,7 @@ print(json.dumps({"type": "user", "parent_tool_use_id": None, "session_id": os.e
 import json, os
 print(json.dumps({"type": "result", "subtype": "success", "result": os.environ["ZA_R"], "duration_ms": 500,
                   "total_cost_usd": 0.01, "is_error": False, "session_id": os.environ["ZA_SID3"]}, ensure_ascii=False))'
-  exit 0
+  return 0
 fi
 sleep "${d}"
 stream_text "引き継ぎを読みましたわ。まず道具を使い、それから作業者に頼みますわね。"
@@ -161,3 +169,29 @@ fi
 
 stream_text "$(printf '出しましたわ。\n%s' "${end}")"
 echo "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"出しましたわ。\\n${end}\",\"duration_ms\":4000,\"total_cost_usd\":0.12,\"is_error\":false,\"session_id\":\"${sid}\"}"
+}
+
+if [ "${stream_in}" = 1 ]; then
+  # 依頼は標準入力から。ターンの中の子（フック・za-task など）に標準入力を読ませないよう fd 3 に移す
+  exec 3<&0 0</dev/null
+  while IFS= read -r line <&3; do
+    [ -n "${line}" ] || continue
+    req="$(LINE="${line}" python3 -c '
+import json, os
+try:
+    c = json.loads(os.environ["LINE"]).get("message", {}).get("content", "")
+except Exception:
+    c = ""
+if isinstance(c, list):
+    c = "".join(b.get("text", "") for b in c if isinstance(b, dict))
+print(c, end="")
+')"
+    turn "${req}"
+  done
+  # 標準入力が閉じた。FAKE_EOF_FILE があれば印を置き、FAKE_LINGER 秒待ってから終わる
+  # （閉じた後・終わる前に受け箱へ届いた分を runner が --resume で回し直すことを試すため）
+  [ -n "${FAKE_EOF_FILE:-}" ] && : > "${FAKE_EOF_FILE}"
+  sleep "${FAKE_LINGER:-0}"
+  exit 0
+fi
+turn "${req}"

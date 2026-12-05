@@ -14,13 +14,162 @@
 # 目印の行: {"type":"za-request",...,"text":依頼}・claude の stream-json・{"type":"za-exit","code":n}
 # 決まりは会話の最初に記録され --resume では差し替わらない。決まりを直したら会話を始め直す。
 #
-# 走っている間に送った依頼（座 → <キー>.inbox/ の受け箱）は、inbox-hook.sh を PostToolUse・Stop の
-# フックとして claude に渡し、走っている最中に「次の区切り」で受け取らせる（{"type":"za-inject",...}）。
-# claude が終わった後に受け箱が残っていたら（フックが拾い損ねた分・agent_id 付きで素通りした分など）、
-# それをまとめて新しい依頼として --resume で回し直す。pid ファイルはその間ずっと持つ。
+# claude は stream-json の入出力（--input-format stream-json）で起こし、標準入力を開けたままにする。
+# 依頼は stdin に user 行（{"type":"user","message":{...}}）で渡す。世話役（runner の中の python）が
+# claude の stdout を jsonl に足しながら、次のように受け箱（座 → <キー>.inbox/）の依頼を渡す:
+#   - ターン中（最後の result の後に assistant・user・stream_event などが来た）は、inbox-hook.sh を
+#     PostToolUse・Stop のフックとして渡してあるので「次の区切り」で受け取らせる（{"type":"za-inject",...}）
+#   - 手が空いている（result の後に新しいターンが始まっていない）間は、世話役が 0.5 秒ごとに受け箱を見て、
+#     あれば inbox-hook.sh --drain で取り出し、新しい user 行として stdin へ書く。指示役が Agent・Bash を
+#     run_in_background で起こしてターンを終えた後（裏の作業はまだ走っていて、届く PostToolUse は
+#     サブエージェントの分なのでフックは素通りする）も、受け箱の依頼がすぐ指示役に届く
+#   - 手が空いている・裏の作業（background_tasks_changed の tasks）が 0・受け箱が空、が続けて 3 秒
+#     保たれたら stdin を閉じる。claude はそれで終わり、その終了コードが runner の code になる
+# claude が終わった後にまだ受け箱が残っていたら（閉じた後に届いた分など）、それをまとめて新しい依頼として
+# --resume で回し直す（同じ世話役で）。pid ファイルはその間ずっと持つ。
 #
 # タスク（キーが <担当>-t<番号>・za-task が作る）は、終わったら za-task finished で報告を指示役の会話に渡す。
 # runner を起こすのはいつも座（sandbox の外）。za-task は起こし依頼のファイルを書くだけ。
+
+# 世話役: claude を stream-json の入出力で起こし、stdout を jsonl に足し、手が空いている間は受け箱を stdin へ渡し、
+# 用が無くなったら stdin を閉じる。引数は claude の在りかと引数。終了コードは claude のもの。
+# 環境: ZA_REQ（最初の依頼）・ZA_LOG・ZA_ERRLOG・ZA_HOOK（inbox-hook.sh）・ZA_INBOX・ZA_STATE_DIR・ZA_KEY・ZA_SID
+# shellcheck disable=SC2016
+SUPERVISOR='
+import json, os, queue, subprocess, sys, threading, time
+
+POLL = 0.5          # 手が空いている間に受け箱を見る間隔
+QUIET = 3          # stdin を閉じるまでに静かであってほしい秒数
+NOTICE_WAIT = 60    # 裏の作業の終わりの知らせ（task_notification）の後、ターンが始まらないまま待つ上限
+
+log_path = os.environ["ZA_LOG"]
+inbox = os.environ["ZA_INBOX"]
+hook = os.environ["ZA_HOOK"]
+
+errlog = open(os.environ["ZA_ERRLOG"], "ab")
+try:
+    proc = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errlog)
+except OSError as e:
+    errlog.write(("claude を起こせません: %s\n" % e).encode()); errlog.flush()
+    sys.exit(127)
+
+lines = queue.Queue()
+def reader():
+    for raw in proc.stdout:
+        lines.put(raw)
+    lines.put(None)
+threading.Thread(target=reader, daemon=True).start()
+
+out = open(log_path, "a", encoding="utf-8")
+def keep(s):
+    out.write(s + "\n"); out.flush()
+
+stdin_open = True
+def send(text):
+    global stdin_open
+    msg = {"type": "user", "message": {"role": "user", "content": text}}
+    try:
+        proc.stdin.write((json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"))
+        proc.stdin.flush()
+        return True
+    except (BrokenPipeError, OSError, ValueError):
+        stdin_open = False
+        return False
+
+def close_stdin():
+    global stdin_open
+    stdin_open = False
+    try:
+        proc.stdin.close()
+    except (BrokenPipeError, OSError):
+        pass
+
+def inbox_has():
+    try:
+        return any(n.endswith(".txt") and not n.startswith(".") for n in os.listdir(inbox))
+    except OSError:
+        return False
+
+def drain():
+    try:
+        r = subprocess.run([sys.executable, hook, "--drain"], stdout=subprocess.PIPE, stderr=errlog)
+        return r.stdout.decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+idle = False          # 最後の result の後に新しいターンが始まっていない
+bg = 0                # 裏の作業の数（background_tasks_changed の tasks の長さ）
+notice_at = None      # task_notification を受けてターンの始まりを待っている（その時刻）
+quiet_since = None
+send(os.environ["ZA_REQ"])
+
+while True:
+    try:
+        raw = lines.get(timeout=POLL)
+    except queue.Empty:
+        raw = b""
+    if raw is None:
+        break
+    s = raw.decode("utf-8", "replace").rstrip("\n") if raw else ""
+    if s:
+        try:
+            obj = json.loads(s)
+        except Exception:
+            obj = None
+        if not isinstance(obj, dict):
+            keep(s)
+        else:
+            t = obj.get("type")
+            sub = obj.get("subtype")
+            if t == "result":
+                idle = True; notice_at = None
+            elif t == "system" and sub == "background_tasks_changed":
+                tasks = obj.get("tasks")
+                bg = len(tasks) if isinstance(tasks, list) else 0
+            elif t == "task_notification" or (t == "system" and sub == "task_notification"):
+                # この後 claude が自分で1ターン回す。始まるまでは手が空いているとみなさない
+                if idle:
+                    idle = False; notice_at = time.monotonic()
+            elif t in ("assistant", "user", "stream_event"):
+                idle = False; notice_at = None
+            # stream_event は文の断片（最上位の text_delta）だけ残す。thinking_delta・input_json_delta・
+            # 下位（作業者の中）の分・message_start/stop などは jsonl を太らせるだけなので書かない
+            if t == "stream_event":
+                event = obj.get("event") or {}
+                delta = event.get("delta") or {}
+                if (event.get("type") == "content_block_delta" and delta.get("type") == "text_delta"
+                        and obj.get("parent_tool_use_id") is None):
+                    keep(s)
+            else:
+                keep(s)
+    if not stdin_open:
+        continue
+    now = time.monotonic()
+    if notice_at is not None and not idle and now - notice_at > NOTICE_WAIT:
+        idle = True; notice_at = None   # 知らせの後ターンが始まらなかった。閉じられなくならないように戻す
+    if not idle:
+        quiet_since = None
+        continue
+    # 手が空いている: 受け箱を見る（ターン中はフックに任せ、触らない）
+    if inbox_has():
+        quiet_since = None
+        text = drain()   # jsonl に za-request／za-inject を書き、本文を返す
+        if text and send(text):
+            idle = False
+        continue
+    if bg > 0:
+        quiet_since = None
+        continue
+    if quiet_since is None:
+        quiet_since = now
+    elif now - quiet_since >= QUIET:
+        close_stdin()
+
+if stdin_open:
+    close_stdin()
+rc = proc.wait()
+sys.exit(128 - rc if rc < 0 else rc)
+'
 
 main() {
   set -uo pipefail
@@ -103,38 +252,19 @@ print(json.dumps(o, ensure_ascii=False))' >> "${log}"
     if [ "${#rules[@]}" -gt 0 ]; then
       args+=(--append-system-prompt "$(cat "${rules[@]}")")
     fi
-    # 依頼は -- の後ろに置く（「--task …」のように -- で始まる依頼をオプションと読ませない）
-    args+=(--output-format stream-json --verbose --include-partial-messages -- "${req}")
+    # 依頼は引数に置かず stdin で渡す（「--task …」のように -- で始まる依頼もオプションと読まれない）
+    args+=(--input-format stream-json --output-format stream-json --verbose --include-partial-messages)
 
     code=0
     cd "${workdir}" || code=97
     if [ "${code}" = 0 ]; then
-      # stream_event は文の断片（最上位の text_delta）だけ残す。thinking_delta・input_json_delta・
-      # 下位（作業者の中）の分・message_start/stop などは jsonl を太らせるだけなので書かない
-      "${ZA_CLAUDE:-claude}" "${args[@]}" < /dev/null 2>> "${state}/${key}.err.log" | python3 -u -c '
-import json, sys
-for line in sys.stdin:
-    s = line.rstrip("\n")
-    if not s:
-        continue
-    try:
-        obj = json.loads(s)
-    except Exception:
-        print(s, flush=True)
-        continue
-    if obj.get("type") == "stream_event":
-        event = obj.get("event") or {}
-        delta = event.get("delta") or {}
-        if (event.get("type") == "content_block_delta" and delta.get("type") == "text_delta"
-                and obj.get("parent_tool_use_id") is None):
-            print(s, flush=True)
-        continue
-    print(s, flush=True)
-' >> "${log}"
-      code="${PIPESTATUS[0]}"
+      ZA_SID="${sid}" ZA_REQ="${req}" ZA_LOG="${log}" ZA_ERRLOG="${state}/${key}.err.log" ZA_HOOK="${hook}" \
+        ZA_INBOX="${inboxdir}" python3 -u -c "${SUPERVISOR}" "${ZA_CLAUDE:-claude}" "${args[@]}"
+      code=$?
     fi
 
-    # claude が終わった後、受け箱に残りがあれば（フックが拾い損ねた分）まとめて新しい依頼にして --resume で回す。
+    # claude が終わった後、受け箱に残りがあれば（stdin を閉じた後に届いた分など・取りこぼしの保険）まとめて
+    # 新しい依頼にして --resume で回す（同じ世話役で）。
     # 取り出しと jsonl への記録（1件目は za-request・2件目からは za-inject、送り手の区別つき）は inbox-hook.sh --drain
     local combined=""
     if [ -n "$(find "${inboxdir}" -maxdepth 1 -type f -name '*.txt' ! -name '.*' 2>/dev/null | head -n1)" ]; then

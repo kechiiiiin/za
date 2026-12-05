@@ -106,39 +106,100 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(full.components(separatedBy: "\"type\":\"za-exit\"").count - 1, 1, "za-exit は1回だけ")
     }
 
-    /// claude が終わった直後（フックが拾えなかった分）に受け箱へ残っていたら、runner がまとめて
-    /// 新しい依頼にして --resume でもう一度回す（pid ファイルはその間ずっと持つ）
+    /// stdin を閉じた後・claude が終わる前に受け箱へ届いた分（世話役もフックも拾えない）は、runner が
+    /// まとめて新しい依頼にして --resume でもう一度回す（pid ファイルはその間ずっと持つ）
     func testLeftoverInboxAfterExitIsResumedByRunner() throws {
         let tmp = J.tempDir()
         let state = tmp.appendingPathComponent("state")
         let work = tmp.appendingPathComponent("work")
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let eof = tmp.appendingPathComponent("eof")
+        let argsFile = tmp.appendingPathComponent("args.txt")
         let config = ZaConfig(vaultRoot: tmp.path, rulesDir: tmp.path, stateDir: state.path,
                               claudePath: repo.appendingPathComponent("scripts/fake-claude.sh").path)
         var job = RunnerLauncher.Job(runner: repo.appendingPathComponent("scripts/runner.sh").path, key: "inbox2",
                                      workdir: work.path, rules: [], request: "最初の依頼", config: config)
         setenv("FAKE_CLAUDE_DELAY", "0.2", 1)
         unsetenv("FAKE_SLEEP")
-        setenv("FAKE_NO_HOOKS", "1", 1)   // フックを素通りさせる（拾い損ねた分を模す）
+        setenv("FAKE_EOF_FILE", eof.path, 1)
+        setenv("FAKE_LINGER", "1.5", 1)
+        setenv("FAKE_CLAUDE_ARGS_FILE", argsFile.path, 1)
+        defer { unsetenv("FAKE_EOF_FILE"); unsetenv("FAKE_LINGER"); unsetenv("FAKE_CLAUDE_ARGS_FILE") }
         job.newSession = true
         try RunnerLauncher.launch(job)
-        defer { unsetenv("FAKE_NO_HOOKS") }
 
-        let state2 = state  // avoid capture warning
-        let inbox = Inbox(stateDir: state2)
-        // pid が現れたらすぐ受け箱に残す（フックは FAKE_NO_HOOKS で拾わない）
-        XCTAssertTrue(wait(5) { PidFile.isAlive(stateDir: state2, key: "inbox2") })
-        try inbox.add("inbox2", text: "拾い損ねた依頼")
+        // stdin が閉じられた（偽 claude が印を置いた）ら、終わる前に受け箱へ置く
+        XCTAssertTrue(wait(20) { FileManager.default.fileExists(atPath: eof.path) }, "stdin が閉じられない")
+        try FileManager.default.removeItem(at: eof)
+        try Inbox(stateDir: state).add("inbox2", text: "拾い損ねた依頼")
 
         let log = state.appendingPathComponent("inbox2.jsonl")
-        XCTAssertTrue(wait(15) {
+        XCTAssertTrue(wait(25) {
             !FileManager.default.fileExists(atPath: state.appendingPathComponent("inbox2.pid").path)
         }, "runner が終わらない")
         let full = try String(contentsOf: log, encoding: .utf8)
         XCTAssertEqual(full.components(separatedBy: "\"type\": \"za-request\"").count - 1, 2,
-                      "拾い損ねた分をまとめて新しい依頼として足し、2回目を --resume で回す")
+                      "拾い損ねた分は inbox-hook.sh --drain が新しい za-request として足す")
         XCTAssertEqual(full.components(separatedBy: "\"type\":\"za-exit\"").count - 1, 1, "za-exit は最後に1回だけ")
+        XCTAssertEqual(full.components(separatedBy: "\"type\":\"result\"").count - 1, 2, "2回目も回る")
         XCTAssertTrue(full.contains("拾い損ねた依頼"))
+        let args = try String(contentsOf: argsFile, encoding: .utf8)
+        XCTAssertTrue(args.contains("--resume"), "2回目は --resume で起こす")
+    }
+
+    /// 指示役が裏の作業（run_in_background）を起こしてターンを終えた後、裏の作業が走っている間に受け箱へ置いた依頼は、
+    /// 裏の作業の終わりを待たずに claude へ渡る（runner の世話役が stdin へ user 行として書く）。
+    /// 裏の作業が終わり、手が空いて受け箱も空になってから stdin を閉じ、runner が終わって za-exit が書かれる
+    func testInboxReachesLeadWhileBackgroundTaskRuns() throws {
+        let tmp = J.tempDir()
+        let state = tmp.appendingPathComponent("state")
+        let work = tmp.appendingPathComponent("work")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let config = ZaConfig(vaultRoot: tmp.path, rulesDir: tmp.path, stateDir: state.path,
+                              claudePath: repo.appendingPathComponent("scripts/fake-claude-bg.py").path)
+        let job = RunnerLauncher.Job(runner: repo.appendingPathComponent("scripts/runner.sh").path, key: "bg1",
+                                     workdir: work.path, rules: [], request: "裏で作業して", config: config, newSession: true)
+        setenv("FAKE_BG_SECONDS", "6", 1)
+        defer { unsetenv("FAKE_BG_SECONDS") }
+        let started = Date()
+        try RunnerLauncher.launch(job)
+
+        let log = state.appendingPathComponent("bg1.jsonl")
+        func objects() -> [[String: Any]] {
+            let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+            return text.split(separator: "\n").compactMap {
+                try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+            }
+        }
+        // 最初のターンが終わる（裏の作業は走っている）のを待ってから、受け箱に置く
+        XCTAssertTrue(wait(5) { objects().contains { $0["type"] as? String == "result" } }, "最初の result が出ない")
+        try Inbox(stateDir: state).add("bg1", text: "裏の作業中に届いた依頼", fromPhone: true)
+
+        XCTAssertTrue(wait(20) { !FileManager.default.fileExists(atPath: state.appendingPathComponent("bg1.pid").path) },
+                      "runner が終わらない")
+        let objs = objects()
+        let reqIdx = objs.firstIndex {
+            $0["type"] as? String == "za-request" && $0["text"] as? String == "裏の作業中に届いた依頼"
+        }
+        let gotIdx = objs.firstIndex {
+            $0["type"] as? String == "result" && $0["result"] as? String == "受け取り: 裏の作業中に届いた依頼"
+        }
+        let noticeIdx = objs.firstIndex { $0["subtype"] as? String == "task_notification" }
+        let doneIdx = objs.firstIndex { $0["type"] as? String == "result" && $0["result"] as? String == "裏の作業が終わりました" }
+        let r = try XCTUnwrap(reqIdx, "受け箱の依頼が za-request として書かれない")
+        let g = try XCTUnwrap(gotIdx, "受け箱の依頼が claude に渡らない")
+        let n = try XCTUnwrap(noticeIdx, "裏の作業の終わりの知らせが無い")
+        let d = try XCTUnwrap(doneIdx, "裏の作業の後のターンが無い")
+        XCTAssertLessThan(r, g)
+        XCTAssertLessThan(g, n, "受け箱の依頼は裏の作業が終わる前に claude へ渡る")
+        XCTAssertLessThan(n, d)
+        XCTAssertEqual(objs[r]["from"] as? String, "iphone", "受け箱のファイル名の送り手が残る")
+        XCTAssertEqual(objs.filter { $0["type"] as? String == "za-exit" }.count, 1, "za-exit は1回だけ")
+        let last = try XCTUnwrap(objs.last)
+        XCTAssertEqual(last["type"] as? String, "za-exit")
+        XCTAssertEqual(last["code"] as? Int, 0)
+        XCTAssertGreaterThan(Date().timeIntervalSince(started), 6, "裏の作業が終わるまで stdin を閉じない")
+        XCTAssertEqual(objs.filter { $0["type"] as? String == "za-request" }.count, 2)
     }
 
     /// config.chrome が true のときだけ claude に渡る引数に --chrome が入る
@@ -168,7 +229,7 @@ final class RunnerTests: XCTestCase {
         XCTAssertTrue(wait(5) { FileManager.default.fileExists(atPath: argsFile.path) }, "fake-claude が引数を書き出さない")
         let args = try String(contentsOf: argsFile, encoding: .utf8)
         XCTAssertEqual(args.contains("--chrome"), expectPresent, "chrome=\(String(describing: chrome))")
-        XCTAssertTrue(wait(5) { !PidFile.isAlive(stateDir: state, key: "chrome1") })
+        XCTAssertTrue(wait(10) { !PidFile.isAlive(stateDir: state, key: "chrome1") })
     }
 
     private func wait(_ seconds: Double, _ cond: () -> Bool) -> Bool {
