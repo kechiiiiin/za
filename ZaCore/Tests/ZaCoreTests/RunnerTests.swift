@@ -141,6 +141,36 @@ final class RunnerTests: XCTestCase {
         XCTAssertTrue(full.contains("拾い損ねた依頼"))
     }
 
+    /// config.chrome が true のときだけ claude に渡る引数に --chrome が入る
+    func testChromeFlagReachesClaudeOnlyWhenConfigured() throws {
+        try assertChromeArg(chrome: true, expectPresent: true)
+        try assertChromeArg(chrome: nil, expectPresent: false)
+        try assertChromeArg(chrome: false, expectPresent: false)
+    }
+
+    private func assertChromeArg(chrome: Bool?, expectPresent: Bool) throws {
+        let tmp = J.tempDir()
+        let state = tmp.appendingPathComponent("state")
+        let work = tmp.appendingPathComponent("work")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let argsFile = tmp.appendingPathComponent("args.txt")
+        var config = ZaConfig(vaultRoot: tmp.path, rulesDir: tmp.path, stateDir: state.path,
+                              claudePath: repo.appendingPathComponent("scripts/fake-claude.sh").path)
+        config.chrome = chrome
+        var job = RunnerLauncher.Job(runner: repo.appendingPathComponent("scripts/runner.sh").path, key: "chrome1",
+                                     workdir: work.path, rules: [], request: "擬似の依頼", config: config)
+        job.newSession = true
+        setenv("FAKE_CLAUDE_DELAY", "0.1", 1)
+        setenv("FAKE_CLAUDE_ARGS_FILE", argsFile.path, 1)
+        defer { unsetenv("FAKE_CLAUDE_ARGS_FILE") }
+        try RunnerLauncher.launch(job)
+
+        XCTAssertTrue(wait(5) { FileManager.default.fileExists(atPath: argsFile.path) }, "fake-claude が引数を書き出さない")
+        let args = try String(contentsOf: argsFile, encoding: .utf8)
+        XCTAssertEqual(args.contains("--chrome"), expectPresent, "chrome=\(String(describing: chrome))")
+        XCTAssertTrue(wait(5) { !PidFile.isAlive(stateDir: state, key: "chrome1") })
+    }
+
     private func wait(_ seconds: Double, _ cond: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {

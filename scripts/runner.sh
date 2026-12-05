@@ -6,6 +6,7 @@
 #   ZA_VAULT      --add-dir に渡す（vault）
 #   ZA_CLAUDE     claude の在りか（既定 claude）
 #   ZA_MODEL      既定 opus
+#   ZA_CHROME=1   claude に --chrome を足す（Claude in Chrome 拡張を使わせる）
 #   ZA_NEW=1      会話を新しく始める（<キー>.new の目印があっても同じ）
 #   ZA_FROM=task  最初の依頼がタスクの作業者からの知らせ（ZA_FROM_TASK に番号）。za-request に from・task を残し、
 #                 座は利用者の吹き出しと分けて出す。claude には引き継がない
@@ -95,6 +96,7 @@ print(json.dumps(o, ensure_ascii=False))' >> "${log}"
 
     local args=(-p "${how[@]}" --model "${ZA_MODEL:-opus}" --permission-mode auto --settings "${settings}")
     [ -n "${ZA_VAULT:-}" ] && args+=(--add-dir "${ZA_VAULT}")
+    [ "${ZA_CHROME:-0}" = 1 ] && args+=(--chrome)
     if [ "${#rules[@]}" -gt 0 ]; then
       args+=(--append-system-prompt "$(cat "${rules[@]}")")
     fi

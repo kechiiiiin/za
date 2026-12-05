@@ -8,6 +8,8 @@
 #   道具（Bash・Read）の tool_use/tool_result も出す
 #   --settings '<JSON>' が渡されたら、PostToolUse の後と Stop の前にそのフックの command を呼ぶ
 #   （座の inbox-hook.sh を本物の claude と同じ呼び方で擬似的に試す）
+# FAKE_CLAUDE_ARGS_FILE が立っていたら、渡された引数をそのまま1行ずつ書き出す（--chrome が渡るかのテスト用）
+[ -n "${FAKE_CLAUDE_ARGS_FILE:-}" ] && printf '%s\n' "$@" > "${FAKE_CLAUDE_ARGS_FILE}"
 sid=""; prev=""; req=""; partial=0; settings=""
 for a in "$@"; do
   case "${prev}" in

@@ -33,6 +33,7 @@ public enum RunnerLauncher {
             env["ZA_VAULT"] = config.vaultURL.path
             env["ZA_CLAUDE"] = config.claudeExpanded
             env["ZA_MODEL"] = model ?? config.model ?? "opus"
+            if config.chrome == true { env["ZA_CHROME"] = "1" } else { env.removeValue(forKey: "ZA_CHROME") }
             if newSession { env["ZA_NEW"] = "1" } else { env.removeValue(forKey: "ZA_NEW") }
             if let n = fromTask {
                 env["ZA_FROM"] = "task"; env["ZA_FROM_TASK"] = String(n)

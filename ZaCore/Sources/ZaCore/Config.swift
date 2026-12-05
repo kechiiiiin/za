@@ -18,13 +18,15 @@ public struct ZaConfig: Codable, Equatable {
     public var newPageDir: String?
     /// 使うモデル（既定 opus）
     public var model: String?
+    /// 起こす claude に Claude in Chrome 拡張を使わせる（既定 false）
+    public var chrome: Bool?
 
     public init(vaultRoot: String, rulesDir: String, stateDir: String = "~/.local/state/app-leader",
                 claudePath: String, runnerPath: String? = nil, hestiaPage: String? = nil,
-                newPageDir: String? = nil, model: String? = nil) {
+                newPageDir: String? = nil, model: String? = nil, chrome: Bool? = nil) {
         self.vaultRoot = vaultRoot; self.rulesDir = rulesDir; self.stateDir = stateDir
         self.claudePath = claudePath; self.runnerPath = runnerPath; self.hestiaPage = hestiaPage
-        self.newPageDir = newPageDir; self.model = model
+        self.newPageDir = newPageDir; self.model = model; self.chrome = chrome
     }
 
     public var vaultURL: URL { URL(fileURLWithPath: ZaPaths.expand(vaultRoot)) }

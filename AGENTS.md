@@ -18,7 +18,7 @@ macOS アプリ。仕事ごとの「担当」（Claude Code の会話）とヘ�
 
 ## 動き方（要点）
 
-- 設定は `~/.config/za/config.json`（vaultRoot・rulesDir・stateDir・claudePath ほか）と `tanto.json`（担当の一覧）。**リポジトリに個人の在りか・名前・Team ID を書かない**（public）
+- 設定は `~/.config/za/config.json`（vaultRoot・rulesDir・stateDir・claudePath ほか）と `tanto.json`（担当の一覧）。**リポジトリに個人の在りか・名前・Team ID を書かない**（public）。`chrome: true` にすると、起こす claude（指示役・タスクの作業者の両方）に `--chrome`（Claude in Chrome 拡張）を足す。既定 false
 - 依頼 → `runner.sh <キー> <workdir> <決まり…> -- <依頼>`。出来事は `<stateDir>/<キー>.jsonl`（`za-request` → claude の stream-json → `za-exit`）、走っている間 `<キー>.pid`、会話 id は `<キー>.sid`
 - 状態は jsonl と pid だけから決まる: 実装中（依頼の後に result 無し・pid あり）／確認待ち（最後の result の最後の行が `【確認待ち】`）／済み（`【済み】`・旧 `【配布済み】`。12時間で待機に戻す）／待機／中断
 - タスクからの知らせ（za-request／za-inject の `"from":"task"`・受け箱のファイル名の `-task<番号>-`）は利用者の吹き出しではなく、中央寄せの知らせ行で出す
