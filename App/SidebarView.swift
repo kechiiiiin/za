@@ -16,9 +16,10 @@ struct SidebarView: View {
                     TextLink(title: "＋ 新しい会話", size: 11.5) { model.newThread() }
                         .padding(.leading, 18).padding(.top, 4).padding(.bottom, 6)
                     let list = model.sortedTantos
-                    group("確認待ち", list.filter { $0.1.isWaiting })
-                    group("動いている", list.filter { $0.1.isRunning })
-                    group("そのほか", list.filter { !$0.1.isWaiting && !$0.1.isRunning })
+                    let g = { (t: Tanto, s: TantoState) in TaskRules.group(s, runningTasks: model.runningTaskCount(t.id)) }
+                    group("確認待ち", list.filter { g($0.0, $0.1) == 0 })
+                    group("動いている", list.filter { g($0.0, $0.1) == 1 })
+                    group("そのほか", list.filter { g($0.0, $0.1) == 2 })
                 }
             }
             Spacer(minLength: 0)
@@ -72,6 +73,22 @@ struct SidebarView: View {
         }.buttonStyle(.plain)
     }
 
+    /// 担当の下にぶら下がるタスクの行（#番号 何をするか ・ n分／済み）
+    private func taskRow(_ r: TaskRecord, _ p: TaskPhase) -> some View {
+        let selected = model.selection == .task(r.key)
+        return Button { model.selection = .task(r.key) } label: {
+            HStack(spacing: 6) {
+                Text("#\(r.number) \(r.title)").font(Theme.font(11.5, selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Theme.text : Color(hex: 0x555555))
+                    .lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 0)
+                BadgeView(badge: TaskRules.badge(p, now: model.now))
+            }
+            .padding(.leading, 22).padding(.trailing, 8).padding(.vertical, 4)
+            .hoverRow(selected: selected, radius: 6)
+        }.buttonStyle(.plain)
+    }
+
     @ViewBuilder
     private func group(_ label: String, _ items: [(Tanto, TantoState)]) -> some View {
         if !items.isEmpty {
@@ -83,11 +100,12 @@ struct SidebarView: View {
                     HStack {
                         Text(t.name).font(Theme.font(13)).foregroundStyle(Theme.text).lineLimit(1)
                         Spacer(minLength: 4)
-                        BadgeView(badge: Badge.of(st, now: model.now))
+                        BadgeView(badge: TaskRules.tantoBadge(st, runningTasks: model.runningTaskCount(t.id), now: model.now))
                     }
                     .padding(.horizontal, 8).padding(.vertical, 7)
                     .hoverRow(selected: selected)
                 }.buttonStyle(.plain)
+                ForEach(model.visibleTasks(t.id), id: \.0.key) { (r, p) in taskRow(r, p) }
             }
         }
     }

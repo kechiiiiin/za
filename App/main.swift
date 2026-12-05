@@ -9,7 +9,8 @@ import ZaCore
 ///   ZA_CONFIG_DIR     設定の置き場（既定 ~/.config/za）
 ///   ZA_HEADLESS=1     窓を出さない（make e2e）
 ///   ZA_STATUS_FILE    状態を1秒ごとに JSON で書く（make e2e）
-///   ZA_DEBUG_SEND     "<キー>\t<依頼>" を起動直後に送る（make e2e）
+///   ZA_DEBUG_SEND     "<キー>\t<依頼>" を起動直後に送る（make e2e・キーは担当／タスク／ヘスティアの会話）
+///   ZA_DEBUG_SEND2    もう1件（同じ形・ZA_DEBUG_SEND の後に送る）
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow?
@@ -54,9 +55,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.start(notifications: !headless)
         memo.start()
 
-        if let d = env["ZA_DEBUG_SEND"], let tab = d.firstIndex(of: "\t") {
+        for name in ["ZA_DEBUG_SEND", "ZA_DEBUG_SEND2"] {
+            guard let d = env[name], let tab = d.firstIndex(of: "\t") else { continue }
             let key = String(d[..<tab]), text = String(d[d.index(after: tab)...])
-            m.selection = m.tantos.contains { $0.id == key } ? .tanto(key) : .hestia(key)
+            m.selection = m.tantos.contains { $0.id == key } ? .tanto(key)
+                : m.taskRecord(key) != nil ? .task(key) : .hestia(key)
             m.drafts[key] = text
             m.send()
         }

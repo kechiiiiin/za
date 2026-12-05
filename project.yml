@@ -17,6 +17,10 @@ targets:
         buildPhase: resources
       - path: scripts/inbox-hook.sh
         buildPhase: resources
+      - path: scripts/za-task
+        buildPhase: resources
+      - path: scripts/worker-rules.md
+        buildPhase: resources
     dependencies:
       - package: ZaCore
     settings:

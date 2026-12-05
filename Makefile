@@ -3,7 +3,8 @@
 #   make build    xcodegen → xcodebuild（Debug）。生成した .xcodeproj はコミットしない
 #   make unit     ZaCore の単体テスト（swift test・画面に依らない決まりと、擬似の claude での runner の通し）
 #   make snap     擬似の vault と jsonl（Fixtures/）で主要画面を build/snap/*.png に書く（スクリーン録画の許可は要らない）
-#   make e2e      擬似の claude で「依頼を送る→座を終了→再起動→追いかけを再開→result で状態が変わる」を通す
+#   make e2e      擬似の claude で「依頼を送る→座を終了→再起動→追いかけを再開→result で状態が変わる」と
+#                 「指示役が za-task でタスクを作る→すぐ終わる→タスクの報告が指示役に届く（座なしでも）」を通す
 #   make install  Release でビルドして ~/Applications/za.app に置き、起動し直す
 #   make fixtures Fixtures/state/*.jsonl を作り直す（Fixtures/make-state.py）
 #
@@ -46,6 +47,7 @@ snap: build
 
 e2e: build
 	@bash scripts/e2e-detach.sh "$(CURDIR)/$(APP)"
+	@bash scripts/e2e-task.sh "$(CURDIR)/$(APP)"
 
 install: $(PROJECT)/project.pbxproj
 	@test -n "$(TEAM)" || { echo "Team ID がありません"; exit 2; }

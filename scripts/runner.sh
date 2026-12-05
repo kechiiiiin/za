@@ -14,6 +14,8 @@
 # フックとして claude に渡し、走っている最中に「次の区切り」で受け取らせる（{"type":"za-inject",...}）。
 # claude が終わった後に受け箱が残っていたら（フックが拾い損ねた分・agent_id 付きで素通りした分など）、
 # それをまとめて新しい依頼として --resume で回し直す。pid ファイルはその間ずっと持つ。
+#
+# タスク（キーが <担当>-t<番号>・za-task が作る）は、終わったら za-task finished で報告を指示役の会話に渡す。
 
 main() {
   set -uo pipefail
@@ -65,6 +67,8 @@ print(json.dumps({"hooks": {
 }}, ensure_ascii=False))')"
 
   export ZA_STATE_DIR="${state}" ZA_KEY="${key}"
+  # 同梱の za-task（タスクを作る受け口）を、指示役が Bash から名前だけで呼べるようにする
+  export PATH="${hookdir}:${PATH}"
 
   local code=0
   while :; do
@@ -135,6 +139,11 @@ for line in sys.stdin:
   done
 
   printf '{"type":"za-exit","key":"%s","at":"%s","code":%d}\n' "${key}" "$(date -u +%FT%TZ)" "${code}" >> "${log}"
+
+  # タスク（<担当>-t<番号>）なら、終わりの報告を指示役の会話に渡す（座が閉じていても動くよう runner が担う）
+  if [[ "${key}" =~ -t[0-9]+$ ]] && [ -f "${hookdir}/za-task" ]; then
+    python3 "${hookdir}/za-task" finished --key "${key}" --code "${code}" >> "${state}/${key}.err.log" 2>&1 || true
+  fi
 }
 
 main "$@"

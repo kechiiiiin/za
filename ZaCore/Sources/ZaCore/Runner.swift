@@ -12,11 +12,13 @@ public enum RunnerLauncher {
         public var request: String
         public var config: ZaConfig
         public var newSession: Bool = false
+        /// モデルの上書き（タスクの作業者は sonnet）。nil なら設定の model（既定 opus）
+        public var model: String? = nil
 
         public init(runner: String, key: String, workdir: String, rules: [String], request: String,
-                    config: ZaConfig, newSession: Bool = false) {
+                    config: ZaConfig, newSession: Bool = false, model: String? = nil) {
             self.runner = runner; self.key = key; self.workdir = workdir; self.rules = rules
-            self.request = request; self.config = config; self.newSession = newSession
+            self.request = request; self.config = config; self.newSession = newSession; self.model = model
         }
 
         public var arguments: [String] {
@@ -28,7 +30,7 @@ public enum RunnerLauncher {
             env["ZA_STATE_DIR"] = config.stateURL.path
             env["ZA_VAULT"] = config.vaultURL.path
             env["ZA_CLAUDE"] = config.claudeExpanded
-            env["ZA_MODEL"] = config.model ?? "opus"
+            env["ZA_MODEL"] = model ?? config.model ?? "opus"
             if newSession { env["ZA_NEW"] = "1" } else { env.removeValue(forKey: "ZA_NEW") }
             return env
         }

@@ -73,6 +73,34 @@ print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "session_id":
 }
 
 echo "{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"$(pwd)\",\"session_id\":\"${sid}\"}"
+
+# 指示役のふり: 依頼に「【タスクにして】」があれば、Bash で za-task new を呼んでタスクを作り、すぐ終わる。
+# タイトルは目印の後ろの文（無ければ「擬似のタスク」）。担当 id は runner が export する ZA_KEY
+if [[ "${req}" == *"【タスクにして】"* ]]; then
+  title="${req#*【タスクにして】}"; title="${title%%$'\n'*}"; [ -n "${title}" ] || title="擬似のタスク"
+  stream_text "作業者に頼みますわね。"
+  ZA_T="${title}" ZA_SID3="${sid}" ZA_TS3="$(ts)" python3 -c '
+import json, os
+cmd = "za-task new --tanto " + os.environ.get("ZA_KEY", "") + " --title \"" + os.environ["ZA_T"] + "\" --prompt-file /tmp/x.md"
+print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "session_id": os.environ["ZA_SID3"],
+                  "timestamp": os.environ["ZA_TS3"],
+                  "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_zatask", "name": "Bash",
+                              "input": {"description": "タスクを作る", "command": cmd}}]}}, ensure_ascii=False))'
+  out="$(za-task new --tanto "${ZA_KEY:-}" --title "${title}" --prompt "擬似の作業: ${title}。終わったら報告してください" 2>&1)"
+  ZA_OUT="${out}" ZA_SID3="${sid}" ZA_TS3="$(ts)" python3 -c '
+import json, os
+print(json.dumps({"type": "user", "parent_tool_use_id": None, "session_id": os.environ["ZA_SID3"],
+                  "timestamp": os.environ["ZA_TS3"],
+                  "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_zatask",
+                              "is_error": False, "content": [{"type": "text", "text": os.environ["ZA_OUT"]}]}]}},
+                 ensure_ascii=False))'
+  stream_text "タスクにしましたわ（${out}）。"
+  ZA_R="タスクにしましたわ（${out}）。" ZA_SID3="${sid}" python3 -c '
+import json, os
+print(json.dumps({"type": "result", "subtype": "success", "result": os.environ["ZA_R"], "duration_ms": 500,
+                  "total_cost_usd": 0.01, "is_error": False, "session_id": os.environ["ZA_SID3"]}, ensure_ascii=False))'
+  exit 0
+fi
 sleep "${d}"
 stream_text "引き継ぎを読みましたわ。まず道具を使い、それから作業者に頼みますわね。"
 if [ "${partial}" = 1 ]; then

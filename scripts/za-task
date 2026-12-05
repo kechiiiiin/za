@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""座（za）のタスクの受け口。指示役（担当の claude）が Bash で呼ぶ。アプリに runner.sh と並べて同梱される。
+
+  za-task new --tanto <担当id> --title "<何をするか>" (--prompt-file <ファイル> | --prompt "<本文>")
+      番号を振り（担当ごとの連番）、キー <担当id>-t<番号> の runner を切り離して起こし、すぐ終わる。
+      作業者は model sonnet・workdir は担当と同じ・決まりは同梱の worker-rules.md。
+  za-task list --tanto <担当id>
+      番号・状態・何をするか を1行ずつ。
+  za-task finished --key <タスクのキー> [--code <終了コード>]
+      runner.sh がタスクの claude の終わり（za-exit の後）に呼ぶ。最後の result を
+      「タスク #n（<title>）が終わりました。報告:\\n…」として指示役の会話に渡す。
+      指示役が走っていれば受け箱（<stateDir>/<担当>.inbox/）へ、走っていなければ指示役の runner を起こす（--resume）。
+      受け箱に置いたのに指示役が拾わないまま止まったら、見張りが取り戻して runner を起こし直す。
+
+設定は ZaCore と同じ在りか: $ZA_CONFIG_DIR（既定 ~/.config/za）の config.json・tanto.json。
+タスクの一覧は <設定>/tasks/<担当id>.json（{"next": n, "tasks": [{number,title,key,created,parent}]}）。
+"""
+import argparse
+import datetime
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TASK_KEY = re.compile(r"^(?P<tanto>.+)-t(?P<n>[0-9]+)$")
+
+
+def expand(p):
+    return os.path.expanduser(p) if p else p
+
+
+def config_dir():
+    d = os.environ.get("ZA_CONFIG_DIR")
+    return expand(d) if d else os.path.join(os.path.expanduser("~"), ".config", "za")
+
+
+def load_json(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def load_config():
+    c = load_json(os.path.join(config_dir(), "config.json"))
+    if not isinstance(c, dict):
+        die(f"設定が読めません: {os.path.join(config_dir(), 'config.json')}")
+    return c
+
+
+def load_tanto():
+    return load_json(os.path.join(config_dir(), "tanto.json"), []) or []
+
+
+def find_tanto(tid):
+    for t in load_tanto():
+        if t.get("id") == tid:
+            return t
+    return None
+
+
+def state_dir(cfg):
+    return expand(cfg.get("stateDir") or "~/.local/state/app-leader")
+
+
+def tasks_path(tanto):
+    return os.path.join(config_dir(), "tasks", f"{tanto}.json")
+
+
+def now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def die(msg, code=2):
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def pid_alive(state, key):
+    try:
+        with open(os.path.join(state, f"{key}.pid"), encoding="utf-8") as f:
+            pid = int(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return False
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def effective_rules(cfg, tanto):
+    """ZaCore の Tanto.effectiveRules と同じ: _new.md は自分の <id>.md ができていれば差し替え、相対は rulesDir から"""
+    rules_dir = expand(cfg.get("rulesDir") or "")
+    own = os.path.join(rules_dir, f"{tanto['id']}.md")
+    out = []
+    for r in tanto.get("rules") or []:
+        if r == "_new.md" and os.path.exists(own):
+            r = f"{tanto['id']}.md"
+        e = expand(r)
+        out.append(e if e.startswith("/") else os.path.join(rules_dir, r))
+    return out
+
+
+def launch_runner(cfg, key, workdir, rules, request, model, new_session):
+    """座の RunnerLauncher と同じ起こし方: 新しいセッション・標準入出力は /dev/null・待たない"""
+    state = state_dir(cfg)
+    os.makedirs(state, exist_ok=True)
+    env = dict(os.environ)
+    # 指示役の runner の中から呼ばれたときの値（ZA_KEY など）を持ち込まない
+    for k in ("ZA_KEY", "ZA_SID", "ZA_REQ", "ZA_AT", "ZA_PIDFILE"):
+        env.pop(k, None)
+    env["ZA_STATE_DIR"] = state
+    env["ZA_VAULT"] = expand(cfg.get("vaultRoot") or "")
+    env["ZA_CLAUDE"] = expand(cfg.get("claudePath") or "claude")
+    env["ZA_MODEL"] = model
+    if new_session:
+        env["ZA_NEW"] = "1"
+    else:
+        env.pop("ZA_NEW", None)
+    runner = expand(cfg.get("runnerPath") or "") or os.path.join(HERE, "runner.sh")
+    args = ["/bin/bash", runner, key, expand(workdir)] + rules + ["--", request]
+    devnull = os.open(os.devnull, os.O_RDWR)
+    try:
+        subprocess.Popen(args, stdin=devnull, stdout=devnull, stderr=devnull, env=env,
+                         start_new_session=True, close_fds=True)
+    finally:
+        os.close(devnull)
+
+
+# ---- new ----
+
+def cmd_new(a):
+    cfg = load_config()
+    tanto = find_tanto(a.tanto)
+    if not tanto:
+        die(f"担当がありません: {a.tanto}（tanto.json の id を渡してください）")
+    if a.prompt_file:
+        try:
+            with open(a.prompt_file, encoding="utf-8") as f:
+                prompt = f.read()
+        except OSError as e:
+            die(f"本文のファイルが読めません: {e}")
+    else:
+        prompt = a.prompt or ""
+    if not prompt.strip():
+        die("本文が空です（--prompt-file か --prompt で渡してください）")
+    title = " ".join((a.title or "").split())
+    if not title:
+        die("--title（何をするか・短い日本語）が要ります")
+
+    path = tasks_path(a.tanto)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(os.path.join(os.path.dirname(path), f".{a.tanto}.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = load_json(path, None) or {}
+        tasks = data.get("tasks") or []
+        n = max(int(data.get("next") or 1), max([int(t.get("number", 0)) for t in tasks] or [0]) + 1)
+        key = f"{a.tanto}-t{n}"
+        tasks.append({"number": n, "title": title, "key": key, "created": now_iso(), "parent": a.tanto})
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"next": n + 1, "tasks": tasks}, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+
+    rules = os.path.join(HERE, "worker-rules.md")
+    launch_runner(cfg, key, tanto.get("workdir") or ".", [rules] if os.path.exists(rules) else [],
+                  prompt, model="sonnet", new_session=True)
+    print(f"タスク #{n} を作りました（{key}）")
+
+
+# ---- list ----
+
+def read_jsonl(path):
+    out = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return out
+
+
+def last_result(events):
+    """最後の依頼（za-request）の後の、最後の result の本文。無ければ None"""
+    last_req = -1
+    for i, e in enumerate(events):
+        if e.get("type") in ("za-request", "leader-request"):
+            last_req = i
+    text = None
+    for e in events[last_req + 1:]:
+        if e.get("type") == "result":
+            text = e.get("result") or ""
+    return text
+
+
+def task_state(state, key):
+    events = read_jsonl(os.path.join(state, f"{key}.jsonl"))
+    if last_result(events) is not None and any(e.get("type") == "za-request" for e in events):
+        return "済み"
+    if pid_alive(state, key):
+        return "作業中"
+    if not events:
+        return "作業中"  # 起こしたばかり
+    return "中断"
+
+
+def cmd_list(a):
+    cfg = load_config()
+    state = state_dir(cfg)
+    data = load_json(tasks_path(a.tanto), None) or {}
+    for t in sorted(data.get("tasks") or [], key=lambda t: t.get("number", 0)):
+        print(f"#{t['number']}\t{task_state(state, t['key'])}\t{t.get('title', '')}")
+
+
+# ---- finished ----
+
+def inbox_add(state, key, text):
+    d = os.path.join(state, f"{key}.inbox")
+    os.makedirs(d, exist_ok=True)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H%M%S.%f")[:-3] + "Z"
+    name = f"{stamp}-{uuid.uuid4()}.txt"
+    tmp = os.path.join(d, f".{name}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    final = os.path.join(d, name)
+    os.rename(tmp, final)
+    return final
+
+
+def deliver(cfg, parent, text):
+    """指示役に渡す。走っていれば受け箱、いなければ runner を起こす（--resume）"""
+    state = state_dir(cfg)
+    if pid_alive(state, parent["id"]):
+        f = inbox_add(state, parent["id"], text)
+        watch_inbox(cfg, parent, f)
+        return "inbox"
+    launch_runner(cfg, parent["id"], parent.get("workdir") or ".", effective_rules(cfg, parent), text,
+                  model=cfg.get("model") or "opus", new_session=False)
+    return "launch"
+
+
+def watch_inbox(cfg, parent, path, limit=12 * 3600):
+    """受け箱に置いた報告を、指示役が拾わないまま止まったら取り戻して runner を起こす（切り離した見張り）"""
+    if os.environ.get("ZA_TASK_NO_WATCH") == "1":
+        return
+    if os.fork() != 0:
+        return
+    try:
+        os.setsid()
+        devnull = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(devnull, fd)
+        state = state_dir(cfg)
+        delivered = os.path.join(os.path.dirname(path), "delivered")
+        t0 = time.time()
+        while time.time() - t0 < limit:
+            time.sleep(1)
+            if not os.path.exists(path):
+                break  # 拾われた
+            if pid_alive(state, parent["id"]):
+                continue
+            time.sleep(1)  # runner が終わり際に受け箱を見直す間を待つ
+            if not os.path.exists(path) or pid_alive(state, parent["id"]):
+                continue
+            os.makedirs(delivered, exist_ok=True)
+            dst = os.path.join(delivered, os.path.basename(path))
+            try:
+                os.rename(path, dst)
+            except OSError:
+                break  # 他で取られた
+            with open(dst, encoding="utf-8") as f:
+                text = f.read()
+            launch_runner(cfg, parent["id"], parent.get("workdir") or ".", effective_rules(cfg, parent), text,
+                          model=cfg.get("model") or "opus", new_session=False)
+            break
+    finally:
+        os._exit(0)
+
+
+def report_text(task, events, code):
+    title = task.get("title", "")
+    n = task.get("number")
+    r = last_result(events)
+    if r is None or not any(e.get("type") == "za-request" for e in events):
+        return f"タスク #{n}（{title}）が止まりました（終了コード {code}・報告はありません）。"
+    return f"タスク #{n}（{title}）が終わりました。報告:\n{r.strip()}"
+
+
+def cmd_finished(a):
+    m = TASK_KEY.match(a.key or "")
+    if not m:
+        return
+    cfg = load_json(os.path.join(config_dir(), "config.json"))
+    if not isinstance(cfg, dict):
+        return
+    tanto_id = m.group("tanto")
+    data = load_json(tasks_path(tanto_id), None) or {}
+    task = next((t for t in data.get("tasks") or [] if t.get("key") == a.key), None)
+    if not task:
+        return  # 座が作ったタスクではない
+    parent = find_tanto(task.get("parent") or tanto_id)
+    if not parent:
+        return
+    state = state_dir(cfg)
+    events = read_jsonl(os.path.join(state, f"{a.key}.jsonl"))
+    how = deliver(cfg, parent, report_text(task, events, a.code))
+    print(f"タスク #{task['number']} の報告を指示役に渡しました（{'受け箱' if how == 'inbox' else '起こした'}）")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="za-task", description="座のタスク（作業者の別の会話）を作る・見る")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    n = sub.add_parser("new", help="タスクを作って作業者を起こす（すぐ終わる）")
+    n.add_argument("--tanto", required=True)
+    n.add_argument("--title", required=True)
+    g = n.add_mutually_exclusive_group(required=True)
+    g.add_argument("--prompt-file")
+    g.add_argument("--prompt")
+    n.set_defaults(func=cmd_new)
+    ls = sub.add_parser("list", help="担当のタスクの一覧")
+    ls.add_argument("--tanto", required=True)
+    ls.set_defaults(func=cmd_list)
+    f = sub.add_parser("finished", help="（runner.sh が呼ぶ）タスクの終わりを指示役に渡す")
+    f.add_argument("--key", required=True)
+    f.add_argument("--code", default="0")
+    f.set_defaults(func=cmd_finished)
+    a = p.parse_args()
+    a.func(a)
+
+
+if __name__ == "__main__":
+    main()

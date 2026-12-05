@@ -65,6 +65,8 @@ public struct Transcript {
     public private(set) var lastResultText: String?
     public private(set) var lastResultAt: Date?
     public private(set) var lastExitSeq: Int?
+    /// 最後の za-exit の時刻
+    public private(set) var lastExitAt: Date?
     public private(set) var sessionID: String?
     /// result ごとの（時刻, API 換算の目安）
     public private(set) var costs: [(at: Date?, usd: Double)] = []
@@ -142,6 +144,7 @@ public struct Transcript {
             let at = (obj["at"] as? String).flatMap(ZaTime.parse) ?? lastTime
             if let at { lastTime = at }
             lastExitSeq = seq
+            lastExitAt = at
             if let rs = lastResultSeq, let rq = lastRequestSeq, rs > rq {
                 lastResultAt = at ?? lastResultAt
                 if !costs.isEmpty, costs[costs.count - 1].at == nil { costs[costs.count - 1].at = at }

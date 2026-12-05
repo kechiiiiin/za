@@ -65,6 +65,17 @@ final class SnapRunner {
             s.model.pendingRequest["techou"] = "重複を消したら、件数もログに残しておいて"
             s.model.pendingViaInbox["techou"] = true
         },
+        Scene(name: "tasks-sidebar") { s in
+            // 担当の下にタスク（#3 動いている・#2 済んで10分）。かけら帳は指示役が待機でもバッジ「タスク 1」で「動いている」に入る
+            s.model.pendingRequest["techou"] = nil
+            s.model.pendingViaInbox["techou"] = nil
+            s.memo.shown = true
+            s.model.selection = .tanto("kakera-cho")
+        },
+        Scene(name: "task-open") { s in
+            // タスクを開いた画面: 指示役：… の吹き出し・直接の依頼・作業者の道具の行・入力欄の文言
+            s.model.selection = .task("kakera-cho-t3")
+        },
         Scene(name: "flash") { s in
             s.memo.closePalette()
             s.memo.flashLines = [8]

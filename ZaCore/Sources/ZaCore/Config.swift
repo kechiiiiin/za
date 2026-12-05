@@ -108,6 +108,8 @@ public struct ConfigStore {
     public var queueDir: URL { dir.appendingPathComponent("queue") }
     public var threadsURL: URL { dir.appendingPathComponent("hestia-threads.json") }
     public var memoStateURL: URL { dir.appendingPathComponent("memo.json") }
+    /// タスクの一覧（`tasks/<担当id>.json`）
+    public var tasksDir: URL { dir.appendingPathComponent("tasks") }
 
     public func loadConfig() throws -> ZaConfig {
         try load(ZaConfig.self, configURL)

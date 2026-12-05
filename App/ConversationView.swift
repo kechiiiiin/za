@@ -40,7 +40,27 @@ struct ConversationView: View {
 
     // MARK: 見出し
 
+    @ViewBuilder
     private func header(_ key: String) -> some View {
+        if let r = model.currentTask { taskHeader(r) } else { leaderHeader(key) }
+    }
+
+    /// タスクを開いたとき: 「#n 何をするか」・作業中 n分／済み・作業者（〇〇のタスク）・← 指示役の会話へ
+    private func taskHeader(_ r: TaskRecord) -> some View {
+        let title = "#\(r.number) \(r.title)"
+        let parentName = model.tantos.first { $0.id == r.parent }?.name ?? r.parent
+        return HStack(spacing: 10) {
+            Text(title).font(Theme.font(16, .bold)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.tail)
+            BadgeView(badge: TaskRules.badge(model.taskPhase(r), now: model.now, header: true))
+            Text("作業者（\(parentName)のタスク）").font(Theme.font(11)).foregroundStyle(Theme.gray).lineLimit(1).fixedSize()
+            TextLink(title: "← 指示役の会話へ", size: 11) { model.selection = .tanto(r.parent) }
+            Spacer(minLength: 4)
+            SmallButton(title: memo.shown ? "メモをしまう ▸" : "◂ メモを出す") { memo.toggleShown() }
+        }
+        .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
+    }
+
+    private func leaderHeader(_ key: String) -> some View {
         let st = model.state(key)
         let tanto = model.currentTanto
         let title = model.isHestia ? (model.currentThread?.title ?? "ヘスティア") : (tanto?.name ?? "")
@@ -74,17 +94,28 @@ struct ConversationView: View {
         let st = model.state(key)
         let workers = Dictionary(uniqueKeysWithValues: WorkerRow.rows(t, now: model.now, pidAlive: alive).map { ($0.id, $0) })
         let toolRows = Dictionary(uniqueKeysWithValues: ToolRow.rows(t, now: model.now, pidAlive: alive).map { ($0.id, $0) })
-        let rows = Self.displayRows(t.items, transcript: t)
+        let task = model.currentTask
+        // 指示役の会話には作業者の行を出さない（タスクの方で見る）。タスクは最初の依頼を「指示役：…」に分ける
+        let split = task != nil ? TaskConversation.split(t.items) : (lead: nil, rest: t.items)
+        let shown = model.currentTanto != nil ? LeaderConversation.items(split.rest) : split.rest
+        let rows = Self.displayRows(shown, transcript: t)
         let pending = model.pendingRequest[key]
-        let showThinking = st.isRunning && !t.isStreaming
+        let working = task.map { model.taskPhase($0).isWorking } ?? st.isRunning
+        let showThinking = working && !t.isStreaming
             && !toolRows.values.contains { $0.phase == .working }
-            && !workers.values.contains { $0.phase == .working }
+            && (model.currentTanto != nil || !workers.values.contains { $0.phase == .working })
         return GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
+                        if let lead = split.lead {
+                            Text("── 指示役から頼まれたこと ──").font(Theme.font(10.5)).foregroundStyle(Color(hex: 0xaaaaaa))
+                                .frame(maxWidth: .infinity).padding(.top, 6).padding(.bottom, 2)
+                            leadBubble(lead, width: geo.size.width - 32)
+                        }
                         if t.items.isEmpty && queued.isEmpty && pending == nil {
-                            Text(model.currentTanto?.rules.contains("_new.md") == true
+                            Text(task != nil ? "作業者が動き出すのを待っています"
+                                 : model.currentTanto?.rules.contains("_new.md") == true
                                  ? "まだ会話はありません。最初の会話で、何をする担当か・どこで作業するか・任せる範囲を一緒に決めます"
                                  : "まだ会話はありません。最初の依頼を書いてください")
                                 .font(Theme.font(10.5)).foregroundStyle(Color(hex: 0xaaaaaa))
@@ -319,6 +350,25 @@ struct ConversationView: View {
         }
     }
 
+    /// タスクの最初: 指示役が作業者に頼んだこと（左に線・薄い茶の地）
+    private func leadBubble(_ text: String, width: CGFloat) -> some View {
+        HStack {
+            HStack(spacing: 0) {
+                Rectangle().fill(Theme.accent).frame(width: 3)
+                (Text("指示役：").bold() + Text(text))
+                    .font(Theme.font(13)).foregroundStyle(Theme.text)
+                    .lineSpacing(5)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+            }
+            .background(Theme.worker)
+            .clipShape(UnevenRoundedRectangle(topLeadingRadius: 3, bottomLeadingRadius: 3,
+                                              bottomTrailingRadius: 12, topTrailingRadius: 12))
+            .frame(maxWidth: max(120, width * 0.82), alignment: .leading)
+            Spacer(minLength: 0)
+        }
+    }
+
     private func herBubble(_ text: String, width: CGFloat) -> some View {
         HStack {
             Text(Self.styled(text)).font(Theme.font(13)).foregroundStyle(Theme.text)
@@ -431,7 +481,8 @@ struct ConversationView: View {
                 SmallButton(title: "📎 画像を添付") { pickImages() }
                 ComposerField(text: Binding(get: { model.drafts[key] ?? "" }, set: { model.drafts[key] = $0 }),
                               height: $composerHeight,
-                              placeholder: model.isHestia ? "ヘスティアに話しかける" : "\(model.currentTanto?.name ?? "")への依頼を書く",
+                              placeholder: model.isTask ? "この作業者に話しかける（指示役を通さず直接）"
+                                : model.isHestia ? "ヘスティアに話しかける" : "\(model.currentTanto?.name ?? "")への依頼を書く",
                               focusToken: key,
                               onSend: { model.send() },
                               onPasteImage: { model.attachImage($0) },

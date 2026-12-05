@@ -135,11 +135,45 @@ S["hestia-0003"] = turn("2026-11-30T03:00:00Z", "年末の大掃除の分担を�
     "去年の分担を見ますわね。", [],
     "換気扇はご自身、窓は子どもたち、冷蔵庫は空にする日を先に決めますわ。me/年末の大掃除 に書きました。", "2026-11-30T03:02:00Z", 0.2)
 
+# かけら帳のタスク（指示役が za-task で作った作業者の会話）。#3 は動いている・#2 は 10分前に済んだ
+S["kakera-cho-t2"] = [
+    req("2026-12-05T01:48:00Z", "設定画面の「出すカレンダー」の並びを名前順にしてください。\n受け入れ条件: make unit が通る・make snap SCENE=settings の PNG で名前順。AGENTS.md を読み、日本語で報告"),
+    init(), text("2026-12-05T01:48:20Z", "AGENTS.md を読みましたわ。CalendarFilter の並びを直します。"),
+    tool_use("2026-12-05T01:49:00Z", "tk2a", "Edit", {"file_path": "ios/Core/CalendarFilter.swift"}),
+    tool_result("2026-12-05T01:50:00Z", "tk2a", "ok"),
+    tool_use("2026-12-05T01:51:00Z", "tk2b", "Bash", {"description": "make unit", "command": "make unit"}),
+    tool_result("2026-12-05T01:58:00Z", "tk2b", "52 passed"),
+    text("2026-12-05T02:01:00Z", "直しました。make unit → 52 passed・make snap SCENE=settings → PNG・commit 5c8e2a1"),
+    result("直しました。make unit → 52 passed・make snap SCENE=settings → PNG・commit 5c8e2a1", 0.31),
+    exit_("2026-12-05T02:02:00Z"),
+]
+S["kakera-cho-t3"] = [
+    req("2026-12-05T02:05:00Z", "写真の読み込み中に灰色の枠を出す。\n決めたこと: 枠の色は既存の placeholder 色・角丸 8pt\n受け入れ条件: make unit・make snap SCENE=editor.loading-photo の PNG。AGENTS.md を読み、日本語で報告"),
+    init(), text("2026-12-05T02:05:30Z", "AGENTS.md を読みましたわ。EditorView の読み込み中の表示を探しています。"),
+    tool_use("2026-12-05T02:06:00Z", "tk3a", "Grep", {"pattern": "isLoadingPhoto"}),
+    tool_result("2026-12-05T02:06:10Z", "tk3a", "ios/App/EditorView.swift"),
+    req("2026-12-05T02:08:00Z", "枠は点線にしてほしい"),
+    text("2026-12-05T02:08:20Z", "承知しましたわ。点線の枠にします。"),
+    tool_use("2026-12-05T02:09:00Z", "tk3b", "Edit", {"file_path": "ios/App/EditorView.swift"}),
+    tool_result("2026-12-05T02:09:30Z", "tk3b", "ok"),
+    tool_use("2026-12-05T02:10:00Z", "tk3c", "Bash", {"description": "make unit", "command": "make unit"}),
+]
+# 指示役の会話にも、za-task を呼んだ Bash の行と「タスクにしましたわ」を足す
+S["kakera-cho"] = S["kakera-cho"] + [
+    req("2026-12-05T02:04:00Z", "写真の読み込み中が真っ白で不安。何か出して"),
+    init(), text("2026-12-05T02:04:20Z", "引き継ぎを読みましたわ。灰色の枠を出すよう作業者に頼みますわね。"),
+    tool_use("2026-12-05T02:04:40Z", "lk1", "Bash", {"description": "タスクを作る（読み込み中の枠）", "command": "za-task new --tanto kakera-cho --title \"写真の読み込み中に枠を出す\" --prompt-file /tmp/t3.md"}),
+    tool_result("2026-12-05T02:04:41Z", "lk1", "タスク #3 を作りました（kakera-cho-t3）"),
+    text("2026-12-05T02:04:50Z", "タスクにしましたわ（左の一覧から開けます）。作業者が動いている間も、ここで話しかけてくださって大丈夫です。"),
+    result("タスクにしましたわ（左の一覧から開けます）。作業者が動いている間も、ここで話しかけてくださって大丈夫です。", 0.12),
+    exit_("2026-12-05T02:05:00Z"),
+]
+
 for key, lines in S.items():
     # 空の opening（続きの依頼）は落とす
     lines = [l for l in lines if not (l.get("type") == "assistant" and l["message"]["content"][0].get("text") == "")]
     with open(os.path.join(OUT, f"{key}.jsonl"), "w") as f:
         for l in lines: f.write(json.dumps(l, ensure_ascii=False) + "\n")
 with open(os.path.join(OUT, "alive.txt"), "w") as f:
-    f.write("podcast\ntechou\n")
+    f.write("podcast\ntechou\nkakera-cho-t3\n")
 print("wrote", len(S), "files to", OUT)

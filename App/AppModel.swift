@@ -7,6 +7,7 @@ import ZaCore
 enum Selection: Equatable, Hashable {
     case hestia(String)   // ヘスティアの会話キー
     case tanto(String)    // 担当 id
+    case task(String)     // タスクの会話キー（<担当id>-t<番号>）
 }
 
 /// 1つの会話キーの jsonl を追いかける
@@ -48,12 +49,15 @@ final class AppModel: ObservableObject {
     let queue: RequestQueue
     let inbox: Inbox
     let threadStore: HestiaThreadStore
+    let taskStore: TaskStore
     let clock: () -> Date
     let aliveOverride: ((String) -> Bool)?
     let runnerPath: String
 
     @Published var tantos: [Tanto] = []
     @Published var threads: [HestiaThread] = []
+    /// 担当ごとのタスク（tasks/<担当id>.json）
+    @Published var tasks: [String: [TaskRecord]] = [:]
     @Published var selection: Selection
     @Published var now: Date
     @Published var expandedWorkers: Set<String> = []
@@ -73,6 +77,8 @@ final class AppModel: ObservableObject {
     private var feeds: [String: Feed] = [:]
     private var timer: Timer?
     private var tantoMtime: Date?
+    private var taskMtimes: [String: Date] = [:]
+    private var lastTaskPhase: [String: TaskPhase] = [:]
     private var notifyEnabled = false
     private var pendingTurn: [String: Int] = [:]
     /// 受け箱に送ったとき（走っている最中）の、送った時点の injectedCount（これより増えたら仮の吹き出しを消す）
@@ -88,12 +94,14 @@ final class AppModel: ObservableObject {
         self.queue = RequestQueue(dir: store.queueDir)
         self.inbox = Inbox(stateDir: config.stateURL)
         self.threadStore = HestiaThreadStore(url: store.threadsURL)
+        self.taskStore = TaskStore(dir: store.tasksDir)
         self.clock = clock
         self.aliveOverride = aliveOverride
         self.runnerPath = runnerPath
         self.now = clock()
         self.selection = .tanto("")
         reloadTantos()
+        reloadTasks()
         threads = threadStore.load()
         if threads.isEmpty, let t = try? threadStore.create(now: now) { threads = [t] }
         selection = tantos.first.map { .tanto($0.id) } ?? .hestia(threads[0].key)
@@ -121,7 +129,14 @@ final class AppModel: ObservableObject {
         poll(initial: false)
     }
 
-    var allKeys: [String] { tantos.map(\.id) + threads.map(\.key) }
+    var allKeys: [String] { tantos.map(\.id) + threads.map(\.key) + taskKeys }
+
+    /// 追いかけるタスクのキー（2日以内に作ったもの・走っているもの・選んでいるもの）
+    var taskKeys: [String] {
+        tasks.values.flatMap { $0 }.filter { r in
+            now.timeIntervalSince(r.created) < 2 * 86400 || feeds[r.key]?.alive == true || selection == .task(r.key)
+        }.map(\.key)
+    }
 
     func feed(_ key: String) -> Feed {
         if let f = feeds[key] { return f }
@@ -133,6 +148,7 @@ final class AppModel: ObservableObject {
     func poll(initial: Bool) {
         now = clock()
         if !initial, Int(now.timeIntervalSince1970) % 5 == 0 { reloadTantos() }
+        if !initial { reloadTasks() }
         var changed = false
         for key in allKeys {
             let f = feed(key)
@@ -147,6 +163,13 @@ final class AppModel: ObservableObject {
                 pendingRequest[key] = nil
                 pendingViaInbox[key] = nil
                 pendingInjectedBaseline[key] = nil
+            }
+            if let r = taskRecord(key) {
+                let p = taskPhase(r)
+                if let prev = lastTaskPhase[key], prev.isWorking, !p.isWorking { taskEnded(r, p) }
+                lastTaskPhase[key] = p
+                f.lastState = state(key)
+                continue
             }
             let s = state(key)
             if let prev = f.lastState, prev != s { stateChanged(key, from: prev, to: s) }
@@ -169,6 +192,59 @@ final class AppModel: ObservableObject {
         guard mtime != tantoMtime || tantos.isEmpty else { return }
         tantoMtime = mtime
         if let list = try? store.loadTanto() { tantos = list }
+    }
+
+    /// tasks/*.json を読み直す（変わったファイルだけ）
+    func reloadTasks() {
+        let fm = FileManager.default
+        var changed = false
+        var next = tasks
+        let ids = Set(tantos.map(\.id))
+        for id in ids {
+            let url = taskStore.url(id)
+            let m = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+            if m == nil { if next[id] != nil { next[id] = nil; changed = true }; continue }
+            guard m != taskMtimes[id] || next[id] == nil else { continue }
+            taskMtimes[id] = m
+            next[id] = taskStore.load(id)
+            changed = true
+        }
+        for id in next.keys where !ids.contains(id) { next[id] = nil; changed = true }
+        if changed { tasks = next }
+    }
+
+    // MARK: - タスク
+
+    func taskRecord(_ key: String) -> TaskRecord? {
+        for list in tasks.values { if let r = list.first(where: { $0.key == key }) { return r } }
+        return nil
+    }
+
+    func taskPhase(_ r: TaskRecord) -> TaskPhase {
+        let f = feed(r.key)
+        return TaskRules.phase(of: f.transcript, pidAlive: f.alive, created: r.created, now: now)
+    }
+
+    /// 左の一覧に出すタスク（動いている＋済んで30分以内）
+    func visibleTasks(_ tanto: String) -> [(TaskRecord, TaskPhase)] {
+        (tasks[tanto] ?? []).filter { taskKeys.contains($0.key) }
+            .map { ($0, taskPhase($0)) }
+            .filter { TaskRules.isVisible($0.1, now: now) || selection == .task($0.0.key) }
+    }
+
+    func runningTaskCount(_ tanto: String) -> Int {
+        (tasks[tanto] ?? []).filter { taskKeys.contains($0.key) && taskPhase($0).isWorking }.count
+    }
+
+    var currentTask: TaskRecord? { if case .task(let k) = selection { return taskRecord(k) } else { return nil } }
+
+    private func taskEnded(_ r: TaskRecord, _ p: TaskPhase) {
+        guard notifyEnabled, !NSApp.isActive else { return }
+        let name = tantos.first { $0.id == r.parent }?.name ?? r.parent
+        let c = UNMutableNotificationContent()
+        c.title = "\(name)のタスク #\(r.number)"
+        c.body = (p.code == "done" ? "済み: " : "中断: ") + r.title
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
     }
 
     // MARK: - 状態
@@ -194,18 +270,21 @@ final class AppModel: ObservableObject {
         switch selection {
         case .hestia(let k): return k
         case .tanto(let id): return id
+        case .task(let k): return k
         }
     }
 
     var isHestia: Bool { if case .hestia = selection { return true } else { return false } }
     var currentTanto: Tanto? { if case .tanto(let id) = selection { return tantos.first { $0.id == id } } else { return nil } }
+    var isTask: Bool { if case .task = selection { return true } else { return false } }
     var currentThread: HestiaThread? { if case .hestia(let k) = selection { return threads.first { $0.key == k } } else { return nil } }
 
     var sortedTantos: [(Tanto, TantoState)] {
         tantos.map { ($0, state($0.id)) }
             .enumerated()
             .sorted { a, b in
-                let ga = StateRules.group(a.element.1), gb = StateRules.group(b.element.1)
+                let ga = TaskRules.group(a.element.1, runningTasks: runningTaskCount(a.element.0.id))
+                let gb = TaskRules.group(b.element.1, runningTasks: runningTaskCount(b.element.0.id))
                 return ga != gb ? ga < gb : a.offset < b.offset
             }.map(\.element)
     }
@@ -252,7 +331,10 @@ final class AppModel: ObservableObject {
     }
 
     /// 走っている（または起こしたばかりで pid がまだ見えない）
-    func busy(_ key: String) -> Bool { state(key).isRunning || feed(key).alive }
+    func busy(_ key: String) -> Bool {
+        if let r = taskRecord(key) { return feed(key).alive || (taskPhase(r).isWorking && feed(key).transcript.lastRequestSeq != nil) }
+        return state(key).isRunning || feed(key).alive
+    }
 
     private func dispatchQueueIfReady(_ key: String, state s: TantoState) {
         guard StateRules.canDispatchQueue(s), !feed(key).alive, !queue.items(key).isEmpty,
@@ -263,7 +345,16 @@ final class AppModel: ObservableObject {
     func launch(_ key: String, _ body: String) {
         let workdir: String
         let rules: [String]
-        if let t = tantos.first(where: { $0.id == key }) {
+        var model: String? = nil
+        var newSession = false
+        if let r = taskRecord(key) {
+            // タスクの作業者に直接: 担当と同じ workdir・作業者の決まり・sonnet。会話は続き（--resume）
+            workdir = tantos.first { $0.id == r.parent }?.workdir ?? config.vaultRoot
+            let wr = URL(fileURLWithPath: runnerPath).deletingLastPathComponent().appendingPathComponent("worker-rules.md").path
+            rules = FileManager.default.fileExists(atPath: wr) ? [wr] : []
+            model = "sonnet"
+            newSession = !FileManager.default.fileExists(atPath: config.stateURL.appendingPathComponent("\(key).sid").path)
+        } else if let t = tantos.first(where: { $0.id == key }) {
             workdir = t.workdir
             rules = t.effectiveRules(rulesDir: config.rulesURL)
         } else {
@@ -271,7 +362,7 @@ final class AppModel: ObservableObject {
             rules = []
         }
         let job = RunnerLauncher.Job(runner: runnerPath, key: key, workdir: workdir, rules: rules,
-                                     request: body, config: config)
+                                     request: body, config: config, newSession: newSession, model: model)
         do {
             try FileManager.default.createDirectory(at: config.stateURL, withIntermediateDirectories: true)
             try RunnerLauncher.launch(job)
@@ -399,7 +490,7 @@ final class AppModel: ObservableObject {
     private func writeStatusFile() {
         guard let statusFile else { return }
         var o: [String: String] = [:]
-        for k in allKeys { o[k] = state(k).code }
+        for k in allKeys { o[k] = taskRecord(k).map { taskPhase($0).code } ?? state(k).code }
         if let d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) {
             try? d.write(to: statusFile, options: .atomic)
         }
