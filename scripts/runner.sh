@@ -7,6 +7,8 @@
 #   ZA_CLAUDE     claude の在りか（既定 claude）
 #   ZA_MODEL      既定 opus
 #   ZA_NEW=1      会話を新しく始める（<キー>.new の目印があっても同じ）
+#   ZA_FROM=task  最初の依頼がタスクの作業者からの知らせ（ZA_FROM_TASK に番号）。za-request に from・task を残し、
+#                 座は利用者の吹き出しと分けて出す。claude には引き継がない
 # 目印の行: {"type":"za-request",...,"text":依頼}・claude の stream-json・{"type":"za-exit","code":n}
 # 決まりは会話の最初に記録され --resume では差し替わらない。決まりを直したら会話を始め直す。
 #
@@ -16,6 +18,7 @@
 # それをまとめて新しい依頼として --resume で回し直す。pid ファイルはその間ずっと持つ。
 #
 # タスク（キーが <担当>-t<番号>・za-task が作る）は、終わったら za-task finished で報告を指示役の会話に渡す。
+# runner を起こすのはいつも座（sandbox の外）。za-task は起こし依頼のファイルを書くだけ。
 
 main() {
   set -uo pipefail
@@ -27,6 +30,9 @@ main() {
   local req="${1:?依頼の本文}"
 
   local state="${ZA_STATE_DIR:?ZA_STATE_DIR}"
+  # 送り手（最初の依頼だけに付く）。claude の Bash（za-task など）へは引き継がない
+  local from="${ZA_FROM:-}" from_task="${ZA_FROM_TASK:-}"
+  unset ZA_FROM ZA_FROM_TASK
   mkdir -p "${state}"
   export PATH="${HOME}/.local/bin:${HOME}/.anyenv/bin:${HOME}/.anyenv/envs/nodenv/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 
@@ -36,7 +42,6 @@ main() {
   local sidfile="${state}/${key}.sid"
   local newflag="${state}/${key}.new"
   local inboxdir="${state}/${key}.inbox"
-  local delivereddir="${inboxdir}/delivered"
 
   # 同じキーで二重に走らせない
   if [ -s "${pidfile}" ] && kill -0 "$(head -n1 "${pidfile}")" 2>/dev/null; then
@@ -70,12 +75,23 @@ print(json.dumps({"hooks": {
   # 同梱の za-task（タスクを作る受け口）を、指示役が Bash から名前だけで呼べるようにする
   export PATH="${hookdir}:${PATH}"
 
-  local code=0
+  local code=0 logged=0
   while :; do
-    ZA_KEY="${key}" ZA_SID="${sid}" ZA_REQ="${req}" ZA_AT="$(date -u +%FT%TZ)" python3 -c '
+    # 依頼の行（受け箱の残りから回すときは inbox-hook.sh --drain が書き済み）
+    if [ "${logged}" = 0 ]; then
+      ZA_KEY="${key}" ZA_SID="${sid}" ZA_REQ="${req}" ZA_AT="$(date -u +%FT%TZ)" \
+        ZA_FROM_="${from}" ZA_FROM_TASK_="${from_task}" python3 -c '
 import json, os
-print(json.dumps({"type": "za-request", "key": os.environ["ZA_KEY"], "sid": os.environ["ZA_SID"],
-                  "at": os.environ["ZA_AT"], "text": os.environ["ZA_REQ"]}, ensure_ascii=False))' >> "${log}"
+o = {"type": "za-request", "key": os.environ["ZA_KEY"], "sid": os.environ["ZA_SID"],
+     "at": os.environ["ZA_AT"], "text": os.environ["ZA_REQ"]}
+if os.environ.get("ZA_FROM_") == "task":
+    o["from"] = "task"
+    try:
+        o["task"] = int(os.environ.get("ZA_FROM_TASK_") or 0)
+    except ValueError:
+        o["task"] = 0
+print(json.dumps(o, ensure_ascii=False))' >> "${log}"
+    fi
 
     local args=(-p "${how[@]}" --model "${ZA_MODEL:-opus}" --permission-mode auto --settings "${settings}")
     [ -n "${ZA_VAULT:-}" ] && args+=(--add-dir "${ZA_VAULT}")
@@ -113,34 +129,24 @@ for line in sys.stdin:
       code="${PIPESTATUS[0]}"
     fi
 
-    # claude が終わった後、受け箱に残りがあれば（フックが拾い損ねた分）まとめて新しい依頼にして --resume で回す
-    local leftover=()
-    if [ -d "${inboxdir}" ]; then
-      while IFS= read -r -d '' f; do leftover+=("${f}"); done < <(
-        find "${inboxdir}" -maxdepth 1 -type f -name '*.txt' ! -name '.*' -print0 2>/dev/null | sort -z)
+    # claude が終わった後、受け箱に残りがあれば（フックが拾い損ねた分）まとめて新しい依頼にして --resume で回す。
+    # 取り出しと jsonl への記録（1件目は za-request・2件目からは za-inject、送り手の区別つき）は inbox-hook.sh --drain
+    local combined=""
+    if [ -n "$(find "${inboxdir}" -maxdepth 1 -type f -name '*.txt' ! -name '.*' 2>/dev/null | head -n1)" ]; then
+      combined="$(ZA_SID="${sid}" python3 "${hook}" --drain 2>> "${state}/${key}.err.log" || true)"
     fi
-    if [ "${#leftover[@]}" -eq 0 ]; then
-      break
-    fi
-    mkdir -p "${delivereddir}"
-    local combined="" body
-    for f in "${leftover[@]}"; do
-      local dst="${delivereddir}/$(basename "${f}")"
-      mv "${f}" "${dst}" 2>/dev/null || continue
-      body="$(cat "${dst}" 2>/dev/null || true)"
-      [ -n "${combined}" ] && combined+=$'\n\n'
-      combined+="${body}"
-    done
     if [ -z "${combined}" ]; then
       break
     fi
     req="${combined}"
+    logged=1
     how=(--resume "${sid}")
   done
 
   printf '{"type":"za-exit","key":"%s","at":"%s","code":%d}\n' "${key}" "$(date -u +%FT%TZ)" "${code}" >> "${log}"
 
-  # タスク（<担当>-t<番号>）なら、終わりの報告を指示役の会話に渡す（座が閉じていても動くよう runner が担う）
+  # タスク（<担当>-t<番号>）なら、終わりの報告を指示役の会話に渡す。za-task finished は runner を直接起こさず、
+  # 走っていれば受け箱へ・いなければ座への起こし依頼（~/.config/za/launch/）を書くだけ（sandbox の中から起こさない）
   if [[ "${key}" =~ -t[0-9]+$ ]] && [ -f "${hookdir}/za-task" ]; then
     python3 "${hookdir}/za-task" finished --key "${key}" --code "${code}" >> "${state}/${key}.err.log" 2>&1 || true
   fi

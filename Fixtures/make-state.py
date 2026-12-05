@@ -158,8 +158,14 @@ S["kakera-cho-t3"] = [
     tool_result("2026-12-05T02:09:30Z", "tk3b", "ok"),
     tool_use("2026-12-05T02:10:00Z", "tk3c", "Bash", {"description": "make unit", "command": "make unit"}),
 ]
-# 指示役の会話にも、za-task を呼んだ Bash の行と「タスクにしましたわ」を足す
+# 指示役の会話にも、タスク #2 の報告（座が指示役を起こした・from: task）と、
+# za-task を呼んだ Bash の行と「タスクにしましたわ」を足す
 S["kakera-cho"] = S["kakera-cho"] + [
+    dict(req("2026-12-05T02:02:05Z", "タスク #2（出すカレンダーを名前順に）が終わりました。報告:\n直しました。make unit → 52 passed・make snap SCENE=settings → PNG・commit 5c8e2a1"),
+         **{"from": "task", "task": 2}),
+    init(), text("2026-12-05T02:02:20Z", "タスク #2 の報告を受け取りましたわ。名前順になったのを PNG で確かめました。"),
+    result("タスク #2 の報告を受け取りましたわ。名前順になったのを PNG で確かめました。", 0.05),
+    exit_("2026-12-05T02:02:30Z"),
     req("2026-12-05T02:04:00Z", "写真の読み込み中が真っ白で不安。何か出して"),
     init(), text("2026-12-05T02:04:20Z", "引き継ぎを読みましたわ。灰色の枠を出すよう作業者に頼みますわね。"),
     tool_use("2026-12-05T02:04:40Z", "lk1", "Bash", {"description": "タスクを作る（読み込み中の枠）", "command": "za-task new --tanto kakera-cho --title \"写真の読み込み中に枠を出す\" --prompt-file /tmp/t3.md"}),

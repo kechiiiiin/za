@@ -77,6 +77,11 @@ final class SnapRunner {
             s.memo.shown = true
             s.model.selection = .tanto("kakera-cho")
         },
+        Scene(name: "task-notice") { s in
+            // 指示役の会話: タスク #2 の報告は利用者の吹き出しではなく、中央寄せの「タスク #2 からの知らせ」で出る
+            s.memo.shown = false
+            s.model.selection = .tanto("kakera-cho")
+        },
         Scene(name: "task-open") { s in
             // タスクを開いた画面: 指示役：… の吹き出し・直接の依頼・作業者の道具の行・入力欄の文言
             s.model.selection = .task("kakera-cho-t3")

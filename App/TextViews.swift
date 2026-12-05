@@ -10,7 +10,29 @@ func imageFileURLs(in pb: NSPasteboard) -> [URL] {
     return urls.filter { MessageAttachments.isImageFile($0) }
 }
 
-/// ⌘Enter で送る・変換中（marked text）の Enter では送らない・画像の貼り付け／ドロップを添付にする
+/// クリップボードの画像（ファイルではなく画像そのもの。⌘⌃⇧4 のスクショなど）。
+/// png → tiff → NSImage が読める型（heic・jpeg など）の順に探す。文字も載っていれば（ブラウザで画像の
+/// コピーなど）文字の貼り付けを優先して nil
+func pastedImageData(in pb: NSPasteboard) -> Data? {
+    if pb.string(forType: .string) != nil { return nil }
+    if let d = pb.data(forType: .png) ?? pb.data(forType: .tiff) { return d }
+    guard pb.canReadObject(forClasses: [NSImage.self], options: nil),
+          let img = NSImage(pasteboard: pb), let tiff = img.tiffRepresentation else { return nil }
+    return tiff
+}
+
+/// pastedImageData が画像を返すか（中身は読まずに型だけで見る。メニューの検証で何度も呼ばれるため）
+func pasteboardHasImage(_ pb: NSPasteboard) -> Bool {
+    guard pb.availableType(from: [.string]) == nil else { return false }
+    return pb.availableType(from: [.png, .tiff]) != nil || pb.canReadObject(forClasses: [NSImage.self], options: nil)
+}
+
+/// ⌘Enter で送る・変換中（marked text）の Enter では送らない・画像の貼り付け／ドロップを添付にする。
+///
+/// 平文の NSTextView（isRichText = false・importsGraphics = false）は readablePasteboardTypes に
+/// png・tiff を含まないので、クリップボードが画像だけのとき「ペースト」のメニュー項目を無効にする。
+/// ⌘V はメニューの項目から届くため、無効のままだと paste(_:) が呼ばれず画像を貼れなかった。
+/// 画像があるときは項目を有効にする（validateMenuItem・validateUserInterfaceItem）。
 final class ComposerTextView: NSTextView {
     var onSend: (() -> Void)?
     var onPasteImage: ((Data) -> Void)?
@@ -45,12 +67,26 @@ final class ComposerTextView: NSTextView {
             onPasteImageFiles?(imageFiles)
             return
         }
-        let hasText = pb.string(forType: .string) != nil
-        if !hasText, let data = pb.data(forType: .png) ?? pb.data(forType: .tiff) {
+        if let data = pastedImageData(in: pb) {
             onPasteImage?(data)
             return
         }
         super.paste(sender)
+    }
+
+    /// 画像だけのクリップボードでも「ペースト」を有効にする（既定では平文の欄は画像を読めないとして無効になる）
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(paste(_:)), canPasteImage { return true }
+        return super.validateMenuItem(menuItem)
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), canPasteImage { return true }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    private var canPasteImage: Bool {
+        isEditable && pasteboardHasImage(.general)
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {

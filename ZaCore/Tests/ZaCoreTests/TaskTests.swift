@@ -32,7 +32,8 @@ final class TaskTests: XCTestCase {
     }
 
     /// 本物の受け口（scripts/za-task）で番号を振り、座（TaskStore）が同じファイルを読めること。
-    /// 擬似の claude で作業者が終わると、報告が指示役の会話（jsonl の za-request）に届くこと
+    /// za-task は runner を起こさず起こし依頼を書くだけで、座（ここでは LaunchDispatch を回す見張りのまね）が起こす。
+    /// 擬似の claude で作業者が終わると、報告が指示役の会話にタスクからの知らせ（from: task）として届くこと
     func testZaTaskScriptNumbersAndReportsToLeader() throws {
         let tmp = J.tempDir()
         let config = tmp.appendingPathComponent("config"), state = tmp.appendingPathComponent("state")
@@ -45,6 +46,11 @@ final class TaskTests: XCTestCase {
         try """
         [{"id": "demo", "name": "擬似", "workdir": "\(work.path)", "rules": []}]
         """.write(to: config.appendingPathComponent("tanto.json"), atomically: true, encoding: .utf8)
+        setenv("FAKE_CLAUDE_DELAY", "0.2", 1)
+        unsetenv("FAKE_SLEEP"); unsetenv("FAKE_NO_HOOKS")
+        // 起こした runner（→ za-task finished）が本物の ~/.config/za に書かないよう、このテストの設定を引き継がせる
+        setenv("ZA_CONFIG_DIR", config.path, 1)
+        defer { unsetenv("ZA_CONFIG_DIR") }
 
         func zaTask(_ args: [String]) throws -> String {
             let p = Process()
@@ -52,7 +58,6 @@ final class TaskTests: XCTestCase {
             p.arguments = [repo.appendingPathComponent("scripts/za-task").path] + args
             var env = ProcessInfo.processInfo.environment
             env["ZA_CONFIG_DIR"] = config.path
-            env["FAKE_CLAUDE_DELAY"] = "0.2"
             p.environment = env
             let out = Pipe(); p.standardOutput = out
             try p.run(); p.waitUntilExit()
@@ -70,19 +75,52 @@ final class TaskTests: XCTestCase {
         XCTAssertEqual(recs.map(\.key), ["demo-t1", "demo-t2"])
         XCTAssertEqual(recs.map(\.title), ["一つ目の作業", "二つ目の作業"])
 
+        // za-task は runner を起こさない（起こし依頼が2件溜まるだけ）
+        let launches = LaunchRequestStore(dir: ConfigStore(dir: config).launchDir)
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(launches.pending().compactMap(\.request?.key), ["demo-t1", "demo-t2"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: state.appendingPathComponent("demo-t1.jsonl").path),
+                       "za-task 自身は runner を起こさない（起こすのは座）")
+
+        // 座の見張りのまね: 起こし依頼を受け取って起こす（走っていれば受け箱へ）
+        let cfg = try ConfigStore(dir: config).loadConfig()
+        let runner = repo.appendingPathComponent("scripts/runner.sh").path
+        let inbox = Inbox(stateDir: state)
+        var launchedAt: [String: Date] = [:]
+        func pump() {
+            for (url, req) in launches.pending() {
+                guard let req else { launches.setAside(url); continue }
+                let out = LaunchDispatch.handle(req, config: cfg, runner: runner, inbox: inbox, busy: { k in
+                    PidFile.isAlive(stateDir: state, key: k) || (launchedAt[k].map { Date().timeIntervalSince($0) < 3 } ?? false)
+                })
+                if case .failed(let why) = out { XCTFail(why) }
+                if out == .launched { launchedAt[req.key] = Date() }
+                launches.remove(url)
+            }
+        }
+
         // 2つの作業者が終わり、指示役の会話に2件とも届く（走っていなければ起こし、走っていれば受け箱へ）
         let leader = state.appendingPathComponent("demo.jsonl")
-        XCTAssertTrue(wait(40) {
+        XCTAssertTrue(wait(60) {
+            pump()
             let s = (try? String(contentsOf: leader, encoding: .utf8)) ?? ""
             return s.contains("タスク #1（一つ目の作業）が終わりました。報告:") && s.contains("タスク #2（二つ目の作業）が終わりました。報告:")
         }, "指示役の会話に報告が届く")
+        let leaderT = J.parse([try String(contentsOf: leader, encoding: .utf8)])
+        let notices = leaderT.items.compactMap { item -> Int? in
+            if case .taskNotice(let n, _, _, _) = item { return n } else { return nil }
+        }
+        XCTAssertEqual(Set(notices), [1, 2], "報告はタスクからの知らせとして並ぶ（利用者の吹き出しにしない）")
+        XCTAssertFalse(leaderT.items.contains { if case .request = $0 { return true } else { return false } },
+                       "指示役の会話に利用者の依頼は無い")
         let worker = J.parse([try String(contentsOf: state.appendingPathComponent("demo-t1.jsonl"), encoding: .utf8)])
         XCTAssertEqual(TaskRules.phase(of: worker, pidAlive: false, created: recs[0].created, now: Date()).code, "done")
         let list = try zaTask(["list", "--tanto", "demo"])
         XCTAssertTrue(list.contains("#1\t済み\t一つ目の作業"), list)
-        // 後片づけ: 起こした runner が終わるのを待つ
+        // 後片づけ: 起こした runner が終わるのを待つ（その間に来た起こし依頼も受け取る）
         XCTAssertTrue(wait(30) {
-            ["demo", "demo-t1", "demo-t2"].allSatisfy { !PidFile.isAlive(stateDir: state, key: $0) }
+            pump()
+            return ["demo", "demo-t1", "demo-t2"].allSatisfy { !PidFile.isAlive(stateDir: state, key: $0) } && launches.pending().isEmpty
         })
     }
 

@@ -14,6 +14,8 @@ public enum RunnerLauncher {
         public var newSession: Bool = false
         /// モデルの上書き（タスクの作業者は sonnet）。nil なら設定の model（既定 opus）
         public var model: String? = nil
+        /// タスクの作業者からの知らせとして渡す（タスクの番号）。runner が za-request に from:task を残す
+        public var fromTask: Int? = nil
 
         public init(runner: String, key: String, workdir: String, rules: [String], request: String,
                     config: ZaConfig, newSession: Bool = false, model: String? = nil) {
@@ -32,6 +34,11 @@ public enum RunnerLauncher {
             env["ZA_CLAUDE"] = config.claudeExpanded
             env["ZA_MODEL"] = model ?? config.model ?? "opus"
             if newSession { env["ZA_NEW"] = "1" } else { env.removeValue(forKey: "ZA_NEW") }
+            if let n = fromTask {
+                env["ZA_FROM"] = "task"; env["ZA_FROM_TASK"] = String(n)
+            } else {
+                env.removeValue(forKey: "ZA_FROM"); env.removeValue(forKey: "ZA_FROM_TASK")
+            }
             return env
         }
     }

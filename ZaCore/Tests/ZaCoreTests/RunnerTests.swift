@@ -48,6 +48,7 @@ final class RunnerTests: XCTestCase {
         XCTAssertTrue(wait(15) {
             for l in tail2.poll().lines { t2.ingest(line: l) }
             return StateRules.state(of: t2, pidAlive: PidFile.isAlive(stateDir: state, key: "demo")) == .done("擬似 0.0.1", at: t2.lastResultAt)
+                && t2.lastExitSeq != nil
         })
         XCTAssertNotNil(t2.lastExitSeq)
         XCTAssertTrue(wait(3) { !FileManager.default.fileExists(atPath: state.appendingPathComponent("demo.pid").path) },

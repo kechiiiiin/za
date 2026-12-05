@@ -9,7 +9,7 @@ macOS アプリ。仕事ごとの「担当」（Claude Code の会話）とヘ�
 | `ZaCore/` | 画面に依らない決まり（Swift Package・`swift test`）。jsonl の読み取り（`Transcript`）・状態（`StateRules`・`Badge`・`WorkerRow`）・順番待ち（`RequestQueue`）・ヘスティアの会話（`HestiaThreadStore`）・メモ帳の除外と検索とリンク（`Vault`）・色づけ（`MarkdownHighlighter`）・runner の起こし方（`RunnerLauncher`・`PidFile`・`JsonlTail`）・設定（`ConfigStore`） |
 | `App/` | 画面。`main.swift`（起動・メニュー）・`AppModel`（会話の側）・`MemoModel`（メモ帳）・`RootView`（3列・⌘O・名前を聞く小窓）・`SidebarView`・`ConversationView`・`MemoView`・`TextViews`（NSTextView）・`Snapshot`（make snap） |
 | `scripts/runner.sh` | 依頼1件を claude に渡す。座が切り離して起こす（新しいセッション）ので、座が終わっても走り続ける。アプリに同梱される |
-| `scripts/za-task` | タスクの受け口（python3）。指示役が Bash で `za-task new` を呼ぶと番号を振って作業者の runner を切り離して起こす。`finished` は runner がタスクの終わりに呼び、報告を指示役の会話へ渡す（受け箱／runner を起こす）。アプリに同梱され、runner が PATH に入れる |
+| `scripts/za-task` | タスクの受け口（python3）。指示役が Bash で `za-task new` を呼ぶと番号を振り、起こし依頼（`~/.config/za/launch/*.json`）を書く。`finished` は runner がタスクの終わりに呼び、報告を指示役の会話へ渡す（走っていれば受け箱・いなければ起こし依頼。送り手 from: task つき）。**runner は起こさない**（指示役の Bash は sandbox の中で、そこから起こすと claude が API に繋がらない）。起こすのはいつも座（`LaunchDispatch`）。アプリに同梱され、runner が PATH に入れる |
 | `scripts/worker-rules.md` | タスクの作業者の短い決まり（同梱） |
 | `docs/leader-rules-task.md` | 指示役の決まり（common.md の手順4・5）のタスク版の下書き |
 | `scripts/fake-claude.sh` | 擬似の claude（テスト用）。本物の使用量を使わない |
@@ -21,6 +21,7 @@ macOS アプリ。仕事ごとの「担当」（Claude Code の会話）とヘ�
 - 設定は `~/.config/za/config.json`（vaultRoot・rulesDir・stateDir・claudePath ほか）と `tanto.json`（担当の一覧）。**リポジトリに個人の在りか・名前・Team ID を書かない**（public）
 - 依頼 → `runner.sh <キー> <workdir> <決まり…> -- <依頼>`。出来事は `<stateDir>/<キー>.jsonl`（`za-request` → claude の stream-json → `za-exit`）、走っている間 `<キー>.pid`、会話 id は `<キー>.sid`
 - 状態は jsonl と pid だけから決まる: 実装中（依頼の後に result 無し・pid あり）／確認待ち（最後の result の最後の行が `【確認待ち】`）／済み（`【済み】`・旧 `【配布済み】`。12時間で待機に戻す）／待機／中断
+- タスクからの知らせ（za-request／za-inject の `"from":"task"`・受け箱のファイル名の `-task<番号>-`）は利用者の吹き出しではなく、中央寄せの知らせ行で出す
 - 作業者の行 = 最上位の assistant の tool_use（Agent / Task）。終わり = 対応する tool_result（裏で走るものは task_updated）
 - **タスク**: キー `<担当>-t<番号>`・一覧は `~/.config/za/tasks/<担当>.json`（za-task が書き、座は読むだけ）・作業者は sonnet・workdir は担当と同じ。状態は jsonl と pid だけ（作業中／済み＝最後の依頼の後に result／中断）。左の一覧に出すのは動いているもの＋済んで30分以内。終わりの報告は runner（座が閉じていても）が `za-task finished` で指示役へ渡す。指示役の会話には作業者の行（Agent / Task）を出さない
 - メモ帳は `_memo`・`.git`・`.obsidian`・`.raw`・`.claude`・`.trash`（と `.` で始まるもの全般）を一覧・検索・⌘O に出さず、読みも書きもしない
@@ -29,7 +30,7 @@ macOS アプリ。仕事ごとの「担当」（Claude Code の会話）とヘ�
 
 1. `make build`（xcodegen → xcodebuild）
 2. `make unit`（ZaCore のテスト。十数秒）
-3. `make snap` → `build/snap/*.png` を**自分で開いて**、配置・日本語・はみ出しを確かめる（overall・hestia・workers-parallel・waiting・memo-hidden・palette・running・inbox-pending・tasks-sidebar・task-open・flash）
+3. `make snap` → `build/snap/*.png` を**自分で開いて**、配置・日本語・はみ出しを確かめる（overall・hestia・workers-parallel・waiting・memo-hidden・palette・running・inbox-pending・tasks-sidebar・task-notice・task-open・flash）
 4. runner や状態の決まり・za-task を触ったら `make e2e`（送る→座を終了→起こし直す→result で done／タスクの作成→報告）
 5. 入れ替えは `make install`（`~/Applications/za.app`）
 

@@ -110,6 +110,8 @@ public struct ConfigStore {
     public var memoStateURL: URL { dir.appendingPathComponent("memo.json") }
     /// タスクの一覧（`tasks/<担当id>.json`）
     public var tasksDir: URL { dir.appendingPathComponent("tasks") }
+    /// runner の起こし依頼（`launch/<時刻>-<キー>.json`・za-task が書き、座が受け取って起こす）
+    public var launchDir: URL { dir.appendingPathComponent("launch") }
 
     public func loadConfig() throws -> ZaConfig {
         try load(ZaConfig.self, configURL)

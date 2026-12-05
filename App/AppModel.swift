@@ -50,6 +50,7 @@ final class AppModel: ObservableObject {
     let inbox: Inbox
     let threadStore: HestiaThreadStore
     let taskStore: TaskStore
+    let launchStore: LaunchRequestStore
     let clock: () -> Date
     let aliveOverride: ((String) -> Bool)?
     let runnerPath: String
@@ -79,6 +80,7 @@ final class AppModel: ObservableObject {
     private var tantoMtime: Date?
     private var taskMtimes: [String: Date] = [:]
     private var lastTaskPhase: [String: TaskPhase] = [:]
+    private var strandedSince: [String: Date] = [:]
     private var notifyEnabled = false
     private var pendingTurn: [String: Int] = [:]
     /// 受け箱に送ったとき（走っている最中）の、送った時点の injectedCount（これより増えたら仮の吹き出しを消す）
@@ -95,6 +97,7 @@ final class AppModel: ObservableObject {
         self.inbox = Inbox(stateDir: config.stateURL)
         self.threadStore = HestiaThreadStore(url: store.threadsURL)
         self.taskStore = TaskStore(dir: store.tasksDir)
+        self.launchStore = LaunchRequestStore(dir: store.launchDir)
         self.clock = clock
         self.aliveOverride = aliveOverride
         self.runnerPath = runnerPath
@@ -149,6 +152,7 @@ final class AppModel: ObservableObject {
         now = clock()
         if !initial, Int(now.timeIntervalSince1970) % 5 == 0 { reloadTantos() }
         if !initial { reloadTasks() }
+        if !initial { rescueStrandedInbox(); takeLaunchRequests() }
         var changed = false
         for key in allKeys {
             let f = feed(key)
@@ -211,6 +215,64 @@ final class AppModel: ObservableObject {
         }
         for id in next.keys where !ids.contains(id) { next[id] = nil; changed = true }
         if changed { tasks = next }
+    }
+
+    // MARK: - 起こし依頼（za-task が書く・runner を起こすのはいつも座）
+
+    /// `launch/*.json` を古い順に受け取る。走っている最中のキーなら受け箱へ（送り手の区別つき）、
+    /// そうでなければ利用者の依頼と同じ経路で runner を切り離して起こし、ファイルを消す
+    func takeLaunchRequests() {
+        let list = launchStore.pending()
+        guard !list.isEmpty else { return }
+        reloadTasks()   // 作ったばかりのタスクを先に知っておく（busy の判断・左の一覧）
+        for (url, req) in list {
+            guard let req else { launchStore.setAside(url); notice = "起こし依頼が読めません: \(url.lastPathComponent)"; continue }
+            // 走っているかは pid を読み直して決める（前の読み直しの値は1秒古いことがある）
+            let outcome = LaunchDispatch.handle(req, config: config, runner: runnerPath, inbox: inbox,
+                                                busy: { [unowned self] in self.isAlive($0) }, now: now)
+            switch outcome {
+            case .launched:
+                launchStore.remove(url)
+                feed(req.key).launchedAt = now
+                feed(req.key).alive = true
+                revision += 1
+            case .inbox:
+                launchStore.remove(url)
+                revision += 1
+            case .failed(let why):
+                launchStore.setAside(url)
+                notice = why
+            }
+        }
+    }
+
+    /// 受け箱に置いたのに runner が拾わないまま止まった分（終わり際の行き違い）を、起こし依頼に戻す。
+    /// 2秒続けて「走っていないのに残っている」ときだけ（起こしたばかりで pid がまだ無いのと区別する）
+    private func rescueStrandedInbox() {
+        for key in allKeys {
+            let files = inbox.pendingFiles(key)
+            guard !files.isEmpty, !isAlive(key) else { strandedSince[key] = nil; continue }
+            guard let since = strandedSince[key] else { strandedSince[key] = now; continue }
+            guard now.timeIntervalSince(since) >= 2 else { continue }
+            strandedSince[key] = nil
+            for f in files {
+                guard let (text, fromTask) = inbox.take(f) else { continue }
+                if fromTask == nil, pendingRequest[key] != nil {
+                    // 仮の吹き出しは、起こし直した依頼（za-request）が現れたら消す
+                    pendingInjectedBaseline[key] = nil
+                    pendingTurn[key] = feed(key).transcript.turn
+                }
+                let req = launchRequest(key, text, fromTask: fromTask)
+                _ = try? launchStore.write(req, at: now)
+            }
+        }
+    }
+
+    /// 座の中から runner を起こすときと同じ中身の起こし依頼（受け箱の取り戻し用）
+    private func launchRequest(_ key: String, _ body: String, fromTask: Int?) -> LaunchRequest {
+        let p = launchParams(key)
+        return LaunchRequest(key: key, workdir: p.workdir, rules: p.rules, request: body, model: p.model,
+                             newSession: p.newSession, from: fromTask == nil ? nil : "task", task: fromTask, created: now)
     }
 
     // MARK: - タスク
@@ -342,27 +404,24 @@ final class AppModel: ObservableObject {
         launch(key, next.text)
     }
 
-    func launch(_ key: String, _ body: String) {
-        let workdir: String
-        let rules: [String]
-        var model: String? = nil
-        var newSession = false
+    /// 会話キーごとの起こし方（workdir・決まり・モデル・新しい会話か）
+    private func launchParams(_ key: String) -> (workdir: String, rules: [String], model: String?, newSession: Bool) {
         if let r = taskRecord(key) {
             // タスクの作業者に直接: 担当と同じ workdir・作業者の決まり・sonnet。会話は続き（--resume）
-            workdir = tantos.first { $0.id == r.parent }?.workdir ?? config.vaultRoot
             let wr = URL(fileURLWithPath: runnerPath).deletingLastPathComponent().appendingPathComponent("worker-rules.md").path
-            rules = FileManager.default.fileExists(atPath: wr) ? [wr] : []
-            model = "sonnet"
-            newSession = !FileManager.default.fileExists(atPath: config.stateURL.appendingPathComponent("\(key).sid").path)
+            return (tantos.first { $0.id == r.parent }?.workdir ?? config.vaultRoot,
+                    FileManager.default.fileExists(atPath: wr) ? [wr] : [], "sonnet",
+                    !FileManager.default.fileExists(atPath: config.stateURL.appendingPathComponent("\(key).sid").path))
         } else if let t = tantos.first(where: { $0.id == key }) {
-            workdir = t.workdir
-            rules = t.effectiveRules(rulesDir: config.rulesURL)
-        } else {
-            workdir = config.vaultRoot   // ヘスティア本人: vault の AGENTS.md がそのまま効く
-            rules = []
+            return (t.workdir, t.effectiveRules(rulesDir: config.rulesURL), nil, false)
         }
-        let job = RunnerLauncher.Job(runner: runnerPath, key: key, workdir: workdir, rules: rules,
-                                     request: body, config: config, newSession: newSession, model: model)
+        return (config.vaultRoot, [], nil, false)   // ヘスティア本人: vault の AGENTS.md がそのまま効く
+    }
+
+    func launch(_ key: String, _ body: String) {
+        let p = launchParams(key)
+        let job = RunnerLauncher.Job(runner: runnerPath, key: key, workdir: p.workdir, rules: p.rules,
+                                     request: body, config: config, newSession: p.newSession, model: p.model)
         do {
             try FileManager.default.createDirectory(at: config.stateURL, withIntermediateDirectories: true)
             try RunnerLauncher.launch(job)

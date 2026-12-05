@@ -58,12 +58,14 @@ public struct Inbox {
     public func dir(_ key: String) -> URL { stateDir.appendingPathComponent("\(key).inbox") }
     public func deliveredDir(_ key: String) -> URL { dir(key).appendingPathComponent("delivered") }
 
-    /// 原子的に書く（一時名で書いて rename）
+    /// 原子的に書く（一時名で書いて rename）。
+    /// fromTask を渡すとタスクの作業者からの知らせ（名前に `-task<番号>-` を入れて送り手の区別を残す）
     @discardableResult
-    public func add(_ key: String, text: String, at: Date = Date()) throws -> URL {
+    public func add(_ key: String, text: String, at: Date = Date(), fromTask: Int? = nil) throws -> URL {
         let d = dir(key)
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
-        let name = "\(Inbox.stamp(at))-\(UUID().uuidString.lowercased()).txt"
+        let from = fromTask.map { "task\($0)-" } ?? ""
+        let name = "\(Inbox.stamp(at))-\(from)\(UUID().uuidString.lowercased()).txt"
         let final = d.appendingPathComponent(name)
         let tmp = d.appendingPathComponent(".\(name).tmp")
         try text.write(to: tmp, atomically: false, encoding: .utf8)
@@ -71,8 +73,28 @@ public struct Inbox {
         return final
     }
 
-    /// まだフックに拾われていない件数（delivered は数えない）
-    public func pendingCount(_ key: String) -> Int { pendingNames(key).count }
+    /// まだフックに拾われていない、利用者が送った件数（delivered・タスクからの知らせは数えない）
+    public func pendingCount(_ key: String) -> Int { pendingNames(key).filter { Inbox.fromTask($0) == nil }.count }
+
+    /// 受け箱のファイル名から送り手を読む: タスクからの知らせならその番号、利用者なら nil
+    public static func fromTask(_ name: String) -> Int? {
+        guard let r = name.range(of: #"-task([0-9]+)-[0-9a-f]{8}-"#, options: .regularExpression) else { return nil }
+        let digits = name[r].dropFirst(5).prefix { $0.isNumber }
+        return Int(digits)
+    }
+
+    /// まだ拾われていない受け箱のファイル（古い順・利用者もタスクも）
+    public func pendingFiles(_ key: String) -> [URL] { pendingNames(key).map { dir(key).appendingPathComponent($0) } }
+
+    /// 拾われないまま残った1件を自分の物にする（delivered へ mv できたら本文と送り手を返す）
+    public func take(_ url: URL) -> (text: String, fromTask: Int?)? {
+        let d = url.deletingLastPathComponent().appendingPathComponent("delivered")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        let dst = d.appendingPathComponent(url.lastPathComponent)
+        guard (try? FileManager.default.moveItem(at: url, to: dst)) != nil,
+              let text = try? String(contentsOf: dst, encoding: .utf8) else { return nil }
+        return (text, Inbox.fromTask(url.lastPathComponent))
+    }
 
     func pendingNames(_ key: String) -> [String] {
         let d = dir(key)

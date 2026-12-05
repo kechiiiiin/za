@@ -1,9 +1,11 @@
 #!/bin/bash
-# 擬似の claude で、タスク（za-task が起こす作業者の別の会話）を通す（make e2e の後半）。
-#   1. 指示役に「【タスクにして】…」を送る → 指示役が za-task new を呼ぶ → 指示役のターンはすぐ終わる → タスクが走る
+# 擬似の claude で、タスク（指示役が za-task で作る作業者の別の会話）を通す（make e2e の後半）。
+# runner を起こすのはいつも座。za-task は起こし依頼（<設定>/launch/*.json）を書くだけ（sandbox の中から起こさない）。
+#   1. 指示役に「【タスクにして】…」を送る → 指示役が za-task new を呼ぶ → 起こし依頼 → 座がタスクを起こす
 #   2. タスクが走っている間に、指示役へ別の依頼を送れる・タスクに直接送った依頼は受け箱からタスクの会話に入る
-#   3. タスクが終わると、指示役の会話に「タスク #1（…）が終わりました」が届く・座の状態は done
-#   4. 座を閉じたまま、指示役の runner だけで 1〜3 と同じことが起きる（タスク #2）
+#   3. タスクが終わると、指示役の会話に「タスク #1（…）が終わりました」がタスクからの知らせ（from: task）として届く
+#   4. 座を閉じたまま指示役の runner だけで za-task new → 起こし依頼が溜まり、タスクは起きない。
+#      座を開くと溜まった依頼でタスクを起こし、終わると指示役も座が起こして報告が届く（タスク #2）
 #   5. 済んだタスクに座から直接送ると、そのタスクの会話に入る（--resume で起こす）
 # 本物の claude・本物の設定（~/.config/za）・本物の stateDir には触らない。
 set -euo pipefail
@@ -33,6 +35,22 @@ waitst() { # ファイル キー 期待 秒
   local i=0; while [ $i -lt $(( $4 * 10 )) ]; do [ "$(st "$1" "$2")" = "$3" ] && return 0; sleep 0.1; i=$((i+1)); done; return 1; }
 waitgrep() { # 文字列 ファイル 秒
   local i=0; while [ $i -lt $(( $3 * 10 )) ]; do grep -qF -- "$1" "$2" 2>/dev/null && return 0; sleep 0.1; i=$((i+1)); done; return 1; }
+launches() { find "${tmp}/config/launch" -maxdepth 1 -name '*.json' ! -name '.*' 2>/dev/null | wc -l | tr -d ' '; }
+# 報告の行（本文に $1 を含む za-request／za-inject）が from: task・task: $2 か
+fromtask() {
+  python3 - "${S}/demo.jsonl" "$1" "$2" <<'PY'
+import json, sys
+path, needle, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+for line in open(path, encoding="utf-8"):
+    try:
+        o = json.loads(line)
+    except ValueError:
+        continue
+    if o.get("type") in ("za-request", "za-inject") and needle in (o.get("text") or ""):
+        sys.exit(0 if o.get("from") == "task" and o.get("task") == n else 1)
+sys.exit(1)
+PY
+}
 alive() { [ -s "${S}/$1.pid" ] && kill -0 "$(head -n1 "${S}/$1.pid")" 2>/dev/null; }
 exits() { grep -c '"za-exit"' "${S}/$1.jsonl" 2>/dev/null || echo 0; }
 t0=$(date +%s)
@@ -62,11 +80,13 @@ echo "2b. タスクへ直接送った依頼は、受け箱からタスクの会�
 # 3. タスクが終わる → 指示役の会話に報告が届く・座は done
 waitst "${tmp}/s2.json" demo-t1 done 30 || fail "タスクが done にならない（$(st "${tmp}/s2.json" demo-t1)）"
 waitgrep 'タスク #1（一つ目の作業）が終わりました。報告:' "${S}/demo.jsonl" 30 || fail "指示役の会話に報告が届かない"
-echo "3. タスクが終わり、指示役の会話に「タスク #1（一つ目の作業）が終わりました」が届いた・座は done"
+fromtask 'タスク #1（一つ目の作業）が終わりました' 1 || fail "報告の行に from: task が無い（利用者の発言として出てしまう）"
+echo "3. タスクが終わり、指示役の会話に「タスク #1（一つ目の作業）が終わりました」がタスクからの知らせ（from: task）として届いた・座は done"
 for _ in $(seq 300); do alive demo || alive demo-t1 || break; sleep 0.1; done
 kill "${za}"; wait "${za}" 2>/dev/null || true; za=""
 
-# 4. 座を閉じたまま: 指示役の runner を直接起こす → タスク #2 → 報告が指示役に届く（指示役は runner が起こし直す）
+# 4. 座を閉じたまま: 指示役の runner を直接起こす → za-task new は起こし依頼を書くだけ（タスクは起きない）
+#    → 座を開くと溜まった依頼でタスクを起こし、終わったら指示役も座が起こして報告が届く
 pgrep -f "${bin}" >/dev/null && fail "座が残っている"
 ZA_STATE_DIR="${S}" ZA_CLAUDE="${repo}/scripts/fake-claude.sh" ZA_MODEL=opus \
   nohup /bin/bash "${res}/runner.sh" demo "${tmp}/work" "${repo}/Fixtures/rules/common.md" -- '【タスクにして】二つ目の作業' \
@@ -74,11 +94,20 @@ ZA_STATE_DIR="${S}" ZA_CLAUDE="${repo}/scripts/fake-claude.sh" ZA_MODEL=opus \
 waitgrep 'タスク #2 を作りました（demo-t2）' "${S}/demo.jsonl" 15 || fail "座なしで za-task new が呼ばれない"
 for _ in $(seq 100); do alive demo || break; sleep 0.1; done
 alive demo && fail "座なしで指示役のターンが終わらない"
-alive demo-t2 || waitgrep '"za-request"' "${S}/demo-t2.jsonl" 3 || fail "座なしでタスク #2 が走らない"
-echo "4a. 座を閉じたまま: 指示役が za-task new を呼び、ターンはすぐ終わった"
-waitgrep 'タスク #2（二つ目の作業）が終わりました。報告:' "${S}/demo.jsonl" 40 || fail "座なしで指示役に報告が届かない"
-echo "4b. 座を閉じたまま: タスク #2 が終わり、指示役の runner が起こされて報告が届いた"
+sleep 2
+[ "$(launches)" = 1 ] || fail "起こし依頼が溜まっていない（$(launches) 件）"
+[ -e "${S}/demo-t2.jsonl" ] && fail "座が閉じているのにタスクが起きた（za-task が runner を直接起こしている）"
+echo "4a. 座を閉じたまま: 指示役が za-task new を呼び、起こし依頼が1件溜まった（タスクはまだ起きない）"
+ZA_STATUS_FILE="${tmp}/s4.json" "${bin}" >/dev/null 2>&1 &
+za=$!
+waitgrep '"za-request"' "${S}/demo-t2.jsonl" 10 || fail "座を開いても溜まった依頼でタスクが起きない"
+echo "4b. 座を開くと、溜まった起こし依頼でタスク #2 が起きた"
+waitgrep 'タスク #2（二つ目の作業）が終わりました。報告:' "${S}/demo.jsonl" 40 || fail "指示役に報告が届かない"
+fromtask 'タスク #2（二つ目の作業）が終わりました' 2 || fail "報告の行に from: task が無い"
+echo "4c. タスク #2 が終わり、座が指示役を起こして報告が届いた（from: task）"
 for _ in $(seq 300); do alive demo || alive demo-t2 || break; sleep 0.1; done
+[ "$(launches)" = 0 ] || fail "起こし依頼が残っている（$(launches) 件）"
+kill "${za}"; wait "${za}" 2>/dev/null || true; za=""
 
 # 5. 済んだタスクに座から直接送る → --resume でそのタスクの会話に入る
 before="$(grep -c '"za-request"' "${S}/demo-t2.jsonl")"

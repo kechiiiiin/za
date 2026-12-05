@@ -15,6 +15,9 @@ public enum ConvItem: Equatable {
     case tool(id: String)
     /// 「会話を始め直す」
     case restart(at: Date?)
+    /// タスクの作業者からの知らせ（za-request／za-inject の from が "task"）。利用者の依頼とは分けて出す。
+    /// injected: 走っている最中に受け箱から差し込んだもの
+    case taskNotice(number: Int?, text: String, at: Date?, injected: Bool = false)
 }
 
 /// 最上位（parent_tool_use_id が null）の、Agent / Task 以外の tool_use 1件
@@ -111,6 +114,16 @@ public struct Transcript {
         }
     }
 
+    /// 依頼の行（za-request／za-inject）を、送り手（from）で利用者の依頼かタスクの知らせに分ける
+    static func requestItem(_ obj: [String: Any], at: Date?, injected: Bool) -> ConvItem {
+        let text = obj["text"] as? String
+        if (obj["from"] as? String) == "task" {
+            let n = (obj["task"] as? Int) ?? (obj["task"] as? String).flatMap { Int($0) }
+            return .taskNotice(number: n == 0 ? nil : n, text: text ?? "", at: at, injected: injected)
+        }
+        return .request(text: text, at: at, injected: injected)
+    }
+
     public mutating func ingest(line: String) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8),
@@ -125,7 +138,7 @@ public struct Transcript {
             let at = (obj["at"] as? String).flatMap(ZaTime.parse) ?? lastTime
             if let at { lastTime = at }
             addDaySeparator(at)
-            items.append(.request(text: obj["text"] as? String, at: at))
+            items.append(Transcript.requestItem(obj, at: at, injected: false))
             lastRequestSeq = seq
             lastRequestAt = at
             turn += 1
@@ -136,7 +149,7 @@ public struct Transcript {
             let at = (obj["at"] as? String).flatMap(ZaTime.parse) ?? lastTime
             if let at { lastTime = at }
             addDaySeparator(at)
-            items.append(.request(text: obj["text"] as? String, at: at, injected: true))
+            items.append(Transcript.requestItem(obj, at: at, injected: true))
         case "za-restart":
             let at = (obj["at"] as? String).flatMap(ZaTime.parse) ?? lastTime
             items.append(.restart(at: at))

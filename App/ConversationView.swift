@@ -306,6 +306,8 @@ struct ConversationView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 4)
                 }
             }
+        case .taskNotice(let number, let text, _, let injected):
+            taskNoticeView(number: number, text: text, injected: injected, width: width)
         case .assistant(let text, _):
             herBubble(text, width: width)
         case .worker(let id):
@@ -313,6 +315,40 @@ struct ConversationView: View {
         case .tool:
             EmptyView() // displayRows() が先に .tool をたたみ／道具の行にしているので、ここには来ない
         }
+    }
+
+    /// タスクの作業者からの知らせ（利用者の吹き出しとは分ける）: 中央寄せの小さな知らせ行。長ければ4行でたたむ
+    private func taskNoticeView(number: Int?, text: String, injected: Bool, width: CGFloat) -> some View {
+        let id = "notice-\(number ?? 0)-\(text.hashValue)"
+        let open = model.expandedTools.contains(id)
+        let long = text.split(separator: "\n", omittingEmptySubsequences: false).count > 4 || text.count > 240
+        return VStack(spacing: 4) {
+            HStack(spacing: 6) {
+                Text("⚑").font(Theme.font(10.5)).foregroundStyle(Theme.accent)
+                Text(number.map { "タスク #\($0) からの知らせ" } ?? "タスクからの知らせ")
+                    .font(Theme.font(10.5, .semibold)).foregroundStyle(Color(hex: 0x8a4b0f))
+                if injected {
+                    Text("・作業の途中で渡しました").font(Theme.font(10.5)).foregroundStyle(Theme.gray2)
+                }
+            }
+            Text(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                .font(Theme.font(11.5)).foregroundStyle(Color(hex: 0x555555))
+                .lineSpacing(3)
+                .lineLimit(open || !long ? nil : 4)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if long {
+                TextLink(title: open ? "▴ たたむ" : "▾ 全文を見る", color: Color(hex: 0x999999), size: 10.5) {
+                    if open { model.expandedTools.remove(id) } else { model.expandedTools.insert(id) }
+                }
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.worker))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.hestiaBorder, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+        .frame(maxWidth: max(160, width * 0.68))
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 2)
     }
 
     private func meBubble(_ text: String, attachments: [String] = [], width: CGFloat) -> some View {

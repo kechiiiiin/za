@@ -2,15 +2,21 @@
 """座（za）のタスクの受け口。指示役（担当の claude）が Bash で呼ぶ。アプリに runner.sh と並べて同梱される。
 
   za-task new --tanto <担当id> --title "<何をするか>" (--prompt-file <ファイル> | --prompt "<本文>")
-      番号を振り（担当ごとの連番）、キー <担当id>-t<番号> の runner を切り離して起こし、すぐ終わる。
+      番号を振り（担当ごとの連番）、キー <担当id>-t<番号> の起こし依頼を書いて、すぐ終わる。
       作業者は model sonnet・workdir は担当と同じ・決まりは同梱の worker-rules.md。
   za-task list --tanto <担当id>
       番号・状態・何をするか を1行ずつ。
   za-task finished --key <タスクのキー> [--code <終了コード>]
       runner.sh がタスクの claude の終わり（za-exit の後）に呼ぶ。最後の result を
       「タスク #n（<title>）が終わりました。報告:\\n…」として指示役の会話に渡す。
-      指示役が走っていれば受け箱（<stateDir>/<担当>.inbox/）へ、走っていなければ指示役の runner を起こす（--resume）。
-      受け箱に置いたのに指示役が拾わないまま止まったら、見張りが取り戻して runner を起こし直す。
+      指示役が走っていれば受け箱（<stateDir>/<担当>.inbox/・名前に -task<番号>- を入れる）へ、
+      走っていなければ指示役を --resume で起こす依頼を書く（送り手 from: task つき）。
+      受け箱に置いたのに指示役が拾わないまま止まったら、見張りが取り戻して起こし依頼を書く。
+
+runner を起こすのはいつも座（アプリ・sandbox の外）。za-task は指示役の Bash（Claude Code の sandbox の中）から
+呼ばれるので、ここで runner を起こすと claude まで sandbox を引き継いで API に繋がらない。そのため
+起こし依頼 <設定>/launch/<時刻>-<キー>.json（key・workdir・rules・request・model・newSession・from・task）を
+書くだけにする。座が見張って受け取り、切り離して起こす（座が閉じている間は溜まり、開いたときに起こす）。
 
 設定は ZaCore と同じ在りか: $ZA_CONFIG_DIR（既定 ~/.config/za）の config.json・tanto.json。
 タスクの一覧は <設定>/tasks/<担当id>.json（{"next": n, "tasks": [{number,title,key,created,parent}]}）。
@@ -21,7 +27,6 @@ import fcntl
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 import uuid
@@ -112,30 +117,24 @@ def effective_rules(cfg, tanto):
     return out
 
 
-def launch_runner(cfg, key, workdir, rules, request, model, new_session):
-    """座の RunnerLauncher と同じ起こし方: 新しいセッション・標準入出力は /dev/null・待たない"""
-    state = state_dir(cfg)
-    os.makedirs(state, exist_ok=True)
-    env = dict(os.environ)
-    # 指示役の runner の中から呼ばれたときの値（ZA_KEY など）を持ち込まない
-    for k in ("ZA_KEY", "ZA_SID", "ZA_REQ", "ZA_AT", "ZA_PIDFILE"):
-        env.pop(k, None)
-    env["ZA_STATE_DIR"] = state
-    env["ZA_VAULT"] = expand(cfg.get("vaultRoot") or "")
-    env["ZA_CLAUDE"] = expand(cfg.get("claudePath") or "claude")
-    env["ZA_MODEL"] = model
-    if new_session:
-        env["ZA_NEW"] = "1"
-    else:
-        env.pop("ZA_NEW", None)
-    runner = expand(cfg.get("runnerPath") or "") or os.path.join(HERE, "runner.sh")
-    args = ["/bin/bash", runner, key, expand(workdir)] + rules + ["--", request]
-    devnull = os.open(os.devnull, os.O_RDWR)
-    try:
-        subprocess.Popen(args, stdin=devnull, stdout=devnull, stderr=devnull, env=env,
-                         start_new_session=True, close_fds=True)
-    finally:
-        os.close(devnull)
+def request_launch(cfg, key, workdir, rules, request, model, new_session, from_task=None):
+    """座への起こし依頼を書く（原子的に・名前は時刻順）。runner はここでは起こさない"""
+    d = os.path.join(config_dir(), "launch")
+    os.makedirs(d, exist_ok=True)
+    body = {"key": key, "workdir": expand(workdir), "rules": rules, "request": request, "model": model,
+            "newSession": bool(new_session), "created": now_iso()}
+    if from_task is not None:
+        body["from"] = "task"
+        body["task"] = int(from_task)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H%M%S.%f")[:-3] + "Z"
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", key)
+    name = f"{stamp}-{safe}-{uuid.uuid4().hex[:8]}.json"
+    tmp = os.path.join(d, f".{name}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(body, f, ensure_ascii=False)
+    final = os.path.join(d, name)
+    os.rename(tmp, final)
+    return final
 
 
 # ---- new ----
@@ -174,8 +173,8 @@ def cmd_new(a):
         os.replace(tmp, path)
 
     rules = os.path.join(HERE, "worker-rules.md")
-    launch_runner(cfg, key, tanto.get("workdir") or ".", [rules] if os.path.exists(rules) else [],
-                  prompt, model="sonnet", new_session=True)
+    request_launch(cfg, key, tanto.get("workdir") or ".", [rules] if os.path.exists(rules) else [],
+                   prompt, model="sonnet", new_session=True)
     print(f"タスク #{n} を作りました（{key}）")
 
 
@@ -232,11 +231,13 @@ def cmd_list(a):
 
 # ---- finished ----
 
-def inbox_add(state, key, text):
+def inbox_add(state, key, text, from_task=None):
+    """受け箱に置く。タスクからの知らせは名前に -task<番号>- を入れる（送り手の区別を残す・座の Inbox と同じ形）"""
     d = os.path.join(state, f"{key}.inbox")
     os.makedirs(d, exist_ok=True)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H%M%S.%f")[:-3] + "Z"
-    name = f"{stamp}-{uuid.uuid4()}.txt"
+    tag = f"task{int(from_task)}-" if from_task is not None else ""
+    name = f"{stamp}-{tag}{uuid.uuid4()}.txt"
     tmp = os.path.join(d, f".{name}.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
@@ -245,20 +246,20 @@ def inbox_add(state, key, text):
     return final
 
 
-def deliver(cfg, parent, text):
-    """指示役に渡す。走っていれば受け箱、いなければ runner を起こす（--resume）"""
+def deliver(cfg, parent, text, task_number):
+    """指示役に渡す。走っていれば受け箱、いなければ座への起こし依頼（--resume）"""
     state = state_dir(cfg)
     if pid_alive(state, parent["id"]):
-        f = inbox_add(state, parent["id"], text)
-        watch_inbox(cfg, parent, f)
+        f = inbox_add(state, parent["id"], text, from_task=task_number)
+        watch_inbox(cfg, parent, f, task_number)
         return "inbox"
-    launch_runner(cfg, parent["id"], parent.get("workdir") or ".", effective_rules(cfg, parent), text,
-                  model=cfg.get("model") or "opus", new_session=False)
+    request_launch(cfg, parent["id"], parent.get("workdir") or ".", effective_rules(cfg, parent), text,
+                   model=cfg.get("model") or "opus", new_session=False, from_task=task_number)
     return "launch"
 
 
-def watch_inbox(cfg, parent, path, limit=12 * 3600):
-    """受け箱に置いた報告を、指示役が拾わないまま止まったら取り戻して runner を起こす（切り離した見張り）"""
+def watch_inbox(cfg, parent, path, task_number, limit=12 * 3600):
+    """受け箱に置いた報告を、指示役が拾わないまま止まったら取り戻して座への起こし依頼にする（切り離した見張り）"""
     if os.environ.get("ZA_TASK_NO_WATCH") == "1":
         return
     if os.fork() != 0:
@@ -288,8 +289,8 @@ def watch_inbox(cfg, parent, path, limit=12 * 3600):
                 break  # 他で取られた
             with open(dst, encoding="utf-8") as f:
                 text = f.read()
-            launch_runner(cfg, parent["id"], parent.get("workdir") or ".", effective_rules(cfg, parent), text,
-                          model=cfg.get("model") or "opus", new_session=False)
+            request_launch(cfg, parent["id"], parent.get("workdir") or ".", effective_rules(cfg, parent), text,
+                           model=cfg.get("model") or "opus", new_session=False, from_task=task_number)
             break
     finally:
         os._exit(0)
@@ -321,14 +322,14 @@ def cmd_finished(a):
         return
     state = state_dir(cfg)
     events = read_jsonl(os.path.join(state, f"{a.key}.jsonl"))
-    how = deliver(cfg, parent, report_text(task, events, a.code))
-    print(f"タスク #{task['number']} の報告を指示役に渡しました（{'受け箱' if how == 'inbox' else '起こした'}）")
+    how = deliver(cfg, parent, report_text(task, events, a.code), int(task["number"]))
+    print(f"タスク #{task['number']} の報告を指示役に渡しました（{'受け箱' if how == 'inbox' else '座への起こし依頼'}）")
 
 
 def main():
     p = argparse.ArgumentParser(prog="za-task", description="座のタスク（作業者の別の会話）を作る・見る")
     sub = p.add_subparsers(dest="cmd", required=True)
-    n = sub.add_parser("new", help="タスクを作って作業者を起こす（すぐ終わる）")
+    n = sub.add_parser("new", help="タスクを作って作業者の起こし依頼を書く（すぐ終わる・起こすのは座）")
     n.add_argument("--tanto", required=True)
     n.add_argument("--title", required=True)
     g = n.add_mutually_exclusive_group(required=True)
