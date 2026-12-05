@@ -45,6 +45,8 @@ targets:
       base:
         PRODUCT_NAME: ZaPhone
         PRODUCT_BUNDLE_IDENTIFIER: jp.kechiiiiin.za
+        # iPhone だけ。target にも書かないと xcodegen の既定（1,2）が勝ち、iPad の向きの条件で upload が弾かれる
+        TARGETED_DEVICE_FAMILY: "1"
         INFOPLIST_FILE: App/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
