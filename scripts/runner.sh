@@ -9,6 +9,11 @@
 #   ZA_NEW=1      会話を新しく始める（<キー>.new の目印があっても同じ）
 # 目印の行: {"type":"za-request",...,"text":依頼}・claude の stream-json・{"type":"za-exit","code":n}
 # 決まりは会話の最初に記録され --resume では差し替わらない。決まりを直したら会話を始め直す。
+#
+# 走っている間に送った依頼（座 → <キー>.inbox/ の受け箱）は、inbox-hook.sh を PostToolUse・Stop の
+# フックとして claude に渡し、走っている最中に「次の区切り」で受け取らせる（{"type":"za-inject",...}）。
+# claude が終わった後に受け箱が残っていたら（フックが拾い損ねた分・agent_id 付きで素通りした分など）、
+# それをまとめて新しい依頼として --resume で回し直す。pid ファイルはその間ずっと持つ。
 
 main() {
   set -uo pipefail
@@ -28,6 +33,8 @@ main() {
   local pidfile="${ZA_PIDFILE}"
   local sidfile="${state}/${key}.sid"
   local newflag="${state}/${key}.new"
+  local inboxdir="${state}/${key}.inbox"
+  local delivereddir="${inboxdir}/delivered"
 
   # 同じキーで二重に走らせない
   if [ -s "${pidfile}" ] && kill -0 "$(head -n1 "${pidfile}")" 2>/dev/null; then
@@ -44,25 +51,42 @@ main() {
     sid="$(head -n1 "${sidfile}")"; how=(--resume "${sid}")
   fi
 
-  ZA_KEY="${key}" ZA_SID="${sid}" ZA_REQ="${req}" ZA_AT="$(date -u +%FT%TZ)" python3 -c '
+  # フック（受け箱 → 走っている claude への差し込み）。runner と同じ場所にアプリに同梱される
+  local hookdir hook settings
+  hookdir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  hook="${hookdir}/inbox-hook.sh"
+  settings="$(ZA_HOOK="${hook}" python3 -c '
+import json, os
+hook = os.environ["ZA_HOOK"]
+cmd = {"type": "command", "command": hook}
+print(json.dumps({"hooks": {
+    "PostToolUse": [{"matcher": "*", "hooks": [cmd]}],
+    "Stop": [{"hooks": [cmd]}],
+}}, ensure_ascii=False))')"
+
+  export ZA_STATE_DIR="${state}" ZA_KEY="${key}"
+
+  local code=0
+  while :; do
+    ZA_KEY="${key}" ZA_SID="${sid}" ZA_REQ="${req}" ZA_AT="$(date -u +%FT%TZ)" python3 -c '
 import json, os
 print(json.dumps({"type": "za-request", "key": os.environ["ZA_KEY"], "sid": os.environ["ZA_SID"],
                   "at": os.environ["ZA_AT"], "text": os.environ["ZA_REQ"]}, ensure_ascii=False))' >> "${log}"
 
-  local args=(-p "${how[@]}" --model "${ZA_MODEL:-opus}" --permission-mode auto)
-  [ -n "${ZA_VAULT:-}" ] && args+=(--add-dir "${ZA_VAULT}")
-  if [ "${#rules[@]}" -gt 0 ]; then
-    args+=(--append-system-prompt "$(cat "${rules[@]}")")
-  fi
-  # 依頼は -- の後ろに置く（「--task …」のように -- で始まる依頼をオプションと読ませない）
-  args+=(--output-format stream-json --verbose --include-partial-messages -- "${req}")
+    local args=(-p "${how[@]}" --model "${ZA_MODEL:-opus}" --permission-mode auto --settings "${settings}")
+    [ -n "${ZA_VAULT:-}" ] && args+=(--add-dir "${ZA_VAULT}")
+    if [ "${#rules[@]}" -gt 0 ]; then
+      args+=(--append-system-prompt "$(cat "${rules[@]}")")
+    fi
+    # 依頼は -- の後ろに置く（「--task …」のように -- で始まる依頼をオプションと読ませない）
+    args+=(--output-format stream-json --verbose --include-partial-messages -- "${req}")
 
-  local code=0
-  cd "${workdir}" || code=97
-  if [ "${code}" = 0 ]; then
-    # stream_event は文の断片（最上位の text_delta）だけ残す。thinking_delta・input_json_delta・
-    # 下位（作業者の中）の分・message_start/stop などは jsonl を太らせるだけなので書かない
-    "${ZA_CLAUDE:-claude}" "${args[@]}" < /dev/null 2>> "${state}/${key}.err.log" | python3 -u -c '
+    code=0
+    cd "${workdir}" || code=97
+    if [ "${code}" = 0 ]; then
+      # stream_event は文の断片（最上位の text_delta）だけ残す。thinking_delta・input_json_delta・
+      # 下位（作業者の中）の分・message_start/stop などは jsonl を太らせるだけなので書かない
+      "${ZA_CLAUDE:-claude}" "${args[@]}" < /dev/null 2>> "${state}/${key}.err.log" | python3 -u -c '
 import json, sys
 for line in sys.stdin:
     s = line.rstrip("\n")
@@ -82,8 +106,34 @@ for line in sys.stdin:
         continue
     print(s, flush=True)
 ' >> "${log}"
-    code="${PIPESTATUS[0]}"
-  fi
+      code="${PIPESTATUS[0]}"
+    fi
+
+    # claude が終わった後、受け箱に残りがあれば（フックが拾い損ねた分）まとめて新しい依頼にして --resume で回す
+    local leftover=()
+    if [ -d "${inboxdir}" ]; then
+      while IFS= read -r -d '' f; do leftover+=("${f}"); done < <(
+        find "${inboxdir}" -maxdepth 1 -type f -name '*.txt' ! -name '.*' -print0 2>/dev/null | sort -z)
+    fi
+    if [ "${#leftover[@]}" -eq 0 ]; then
+      break
+    fi
+    mkdir -p "${delivereddir}"
+    local combined="" body
+    for f in "${leftover[@]}"; do
+      local dst="${delivereddir}/$(basename "${f}")"
+      mv "${f}" "${dst}" 2>/dev/null || continue
+      body="$(cat "${dst}" 2>/dev/null || true)"
+      [ -n "${combined}" ] && combined+=$'\n\n'
+      combined+="${body}"
+    done
+    if [ -z "${combined}" ]; then
+      break
+    fi
+    req="${combined}"
+    how=(--resume "${sid}")
+  done
+
   printf '{"type":"za-exit","key":"%s","at":"%s","code":%d}\n' "${key}" "$(date -u +%FT%TZ)" "${code}" >> "${log}"
 }
 

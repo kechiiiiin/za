@@ -46,6 +46,7 @@ final class AppModel: ObservableObject {
     let config: ZaConfig
     let store: ConfigStore
     let queue: RequestQueue
+    let inbox: Inbox
     let threadStore: HestiaThreadStore
     let clock: () -> Date
     let aliveOverride: ((String) -> Bool)?
@@ -64,6 +65,8 @@ final class AppModel: ObservableObject {
     @Published var notice: String?
     /// 送った直後、runner が za-request を書くまでの仮の吹き出し（現れたら消える。二重に出さない）
     @Published var pendingRequest: [String: String] = [:]
+    /// pendingRequest が「走っている最中に受け箱へ送った」ものなら true（「次の区切りで渡します」を出す）
+    @Published var pendingViaInbox: [String: Bool] = [:]
     /// 何か読み直したら増やす（画面を描き直す合図）
     @Published var revision = 0
 
@@ -72,6 +75,8 @@ final class AppModel: ObservableObject {
     private var tantoMtime: Date?
     private var notifyEnabled = false
     private var pendingTurn: [String: Int] = [:]
+    /// 受け箱に送ったとき（走っている最中）の、送った時点の injectedCount（これより増えたら仮の吹き出しを消す）
+    private var pendingInjectedBaseline: [String: Int] = [:]
     private var lastPollAt: Date = .distantPast
     var statusFile: URL?
     var onStateChange: ((String, TantoState) -> Void)?
@@ -81,6 +86,7 @@ final class AppModel: ObservableObject {
         self.config = config
         self.store = store
         self.queue = RequestQueue(dir: store.queueDir)
+        self.inbox = Inbox(stateDir: config.stateURL)
         self.threadStore = HestiaThreadStore(url: store.threadsURL)
         self.clock = clock
         self.aliveOverride = aliveOverride
@@ -134,7 +140,13 @@ final class AppModel: ObservableObject {
             f.alive = isAlive(key)
             if let pt = pendingTurn[key], f.transcript.turn > pt {
                 pendingRequest[key] = nil
+                pendingViaInbox[key] = nil
                 pendingTurn[key] = nil
+            }
+            if let base = pendingInjectedBaseline[key], f.transcript.injectedCount > base {
+                pendingRequest[key] = nil
+                pendingViaInbox[key] = nil
+                pendingInjectedBaseline[key] = nil
             }
             let s = state(key)
             if let prev = f.lastState, prev != s { stateChanged(key, from: prev, to: s) }
@@ -215,16 +227,24 @@ final class AppModel: ObservableObject {
             threads = (try? threadStore.touch(key, message: text.isEmpty ? "スクショ" : text, now: now)) ?? threads
         }
         if busy(key) {
-            do { try queue.enqueue(key, text: body, at: now) } catch { notice = "順番待ちに入れられません: \(error)" }
+            do {
+                try inbox.add(key, text: body, at: now)
+                pendingRequest[key] = body
+                pendingViaInbox[key] = true
+                pendingInjectedBaseline[key] = feed(key).transcript.injectedCount
+            } catch { notice = "受け箱に書けません: \(error)" }
             revision += 1
             return
         }
         pendingRequest[key] = body
+        pendingViaInbox[key] = false
         pendingTurn[key] = feed(key).transcript.turn
         launch(key, body)
     }
 
     func queued(_ key: String) -> [QueuedRequest] { queue.items(key) }
+    /// 受け箱に残っている（まだフックに拾われていない）件数
+    func inboxCount(_ key: String) -> Int { inbox.pendingCount(key) }
 
     func cancelQueued(_ key: String, _ id: String) {
         try? queue.remove(key, id: id)

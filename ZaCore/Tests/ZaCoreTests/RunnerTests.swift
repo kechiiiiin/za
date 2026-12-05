@@ -61,6 +61,85 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(t2.sessionID, sid)
     }
 
+    /// 走っている最中に受け箱（<キー>.inbox/）へ2件目を置くと、フックが拾って jsonl に za-inject を足し、
+    /// 最後まで（result）走って za-exit は1回だけになる（順番待ちで止めない・走り続ける）
+    func testInboxItemDuringRunBecomesZaInjectAndRunFinishesOnce() throws {
+        let tmp = J.tempDir()
+        let state = tmp.appendingPathComponent("state")
+        let work = tmp.appendingPathComponent("work")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let config = ZaConfig(vaultRoot: tmp.path, rulesDir: tmp.path, stateDir: state.path,
+                              claudePath: repo.appendingPathComponent("scripts/fake-claude.sh").path)
+        var job = RunnerLauncher.Job(runner: repo.appendingPathComponent("scripts/runner.sh").path, key: "inbox1",
+                                     workdir: work.path, rules: [], request: "最初の依頼", config: config)
+        unsetenv("FAKE_NO_HOOKS")
+        setenv("FAKE_CLAUDE_DELAY", "0.3", 1)
+        setenv("FAKE_SLEEP", "1.5", 1)   // PostToolUse を呼ぶ前に少し待つ（受け箱に置く時間を作る）
+        defer { unsetenv("FAKE_SLEEP") }
+        job.newSession = true
+        try RunnerLauncher.launch(job)
+
+        let log = state.appendingPathComponent("inbox1.jsonl")
+        XCTAssertTrue(wait(5) { FileManager.default.fileExists(atPath: log.path) })
+
+        // 走っている間に受け箱へ2件目を置く（AppModel.send() が busy なときに書くのと同じ形）
+        let inbox = Inbox(stateDir: state)
+        try inbox.add("inbox1", text: "途中で届いた依頼です")
+
+        var t = Transcript()
+        let tail = JsonlTail(url: log)
+        XCTAssertTrue(wait(15) {
+            for l in tail.poll().lines { t.ingest(line: l) }
+            return t.injectedCount == 1
+        }, "za-inject が現れない")
+        XCTAssertTrue(t.items.contains { if case .request(let text, _, let injected) = $0 { return injected && text?.contains("途中で届いた依頼です") == true } else { return false } })
+
+        XCTAssertTrue(wait(15) {
+            for l in tail.poll().lines { t.ingest(line: l) }
+            return StateRules.state(of: t, pidAlive: PidFile.isAlive(stateDir: state, key: "inbox1")).code == "done"
+        }, "最後まで走って done にならない")
+        XCTAssertEqual(t.turn, 1, "受け箱からの差し込みは新しい依頼として数えない")
+        XCTAssertTrue(wait(3) { !FileManager.default.fileExists(atPath: state.appendingPathComponent("inbox1.pid").path) })
+
+        let full = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertEqual(full.components(separatedBy: "\"type\":\"za-exit\"").count - 1, 1, "za-exit は1回だけ")
+    }
+
+    /// claude が終わった直後（フックが拾えなかった分）に受け箱へ残っていたら、runner がまとめて
+    /// 新しい依頼にして --resume でもう一度回す（pid ファイルはその間ずっと持つ）
+    func testLeftoverInboxAfterExitIsResumedByRunner() throws {
+        let tmp = J.tempDir()
+        let state = tmp.appendingPathComponent("state")
+        let work = tmp.appendingPathComponent("work")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let config = ZaConfig(vaultRoot: tmp.path, rulesDir: tmp.path, stateDir: state.path,
+                              claudePath: repo.appendingPathComponent("scripts/fake-claude.sh").path)
+        var job = RunnerLauncher.Job(runner: repo.appendingPathComponent("scripts/runner.sh").path, key: "inbox2",
+                                     workdir: work.path, rules: [], request: "最初の依頼", config: config)
+        setenv("FAKE_CLAUDE_DELAY", "0.2", 1)
+        unsetenv("FAKE_SLEEP")
+        setenv("FAKE_NO_HOOKS", "1", 1)   // フックを素通りさせる（拾い損ねた分を模す）
+        job.newSession = true
+        try RunnerLauncher.launch(job)
+        defer { unsetenv("FAKE_NO_HOOKS") }
+
+        let state2 = state  // avoid capture warning
+        let inbox = Inbox(stateDir: state2)
+        // pid が現れたらすぐ受け箱に残す（フックは FAKE_NO_HOOKS で拾わない）
+        XCTAssertTrue(wait(5) { PidFile.isAlive(stateDir: state2, key: "inbox2") })
+        try inbox.add("inbox2", text: "拾い損ねた依頼")
+
+        let log = state.appendingPathComponent("inbox2.jsonl")
+        XCTAssertTrue(wait(15) {
+            !FileManager.default.fileExists(atPath: state.appendingPathComponent("inbox2.pid").path)
+        }, "runner が終わらない")
+        let full = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertEqual(full.components(separatedBy: "\"type\": \"za-request\"").count - 1, 2,
+                      "拾い損ねた分をまとめて新しい依頼として足し、2回目を --resume で回す")
+        XCTAssertEqual(full.components(separatedBy: "\"type\":\"za-exit\"").count - 1, 1, "za-exit は最後に1回だけ")
+        XCTAssertTrue(full.contains("拾い損ねた依頼"))
+    }
+
     private func wait(_ seconds: Double, _ cond: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {

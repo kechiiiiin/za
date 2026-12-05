@@ -95,7 +95,13 @@ struct ConversationView: View {
                         }
                         if let pending {
                             let (body, atts) = MessageAttachments.split(pending)
-                            meBubble(body, attachments: atts, width: geo.size.width - 32)
+                            VStack(alignment: .trailing, spacing: 2) {
+                                meBubble(body, attachments: atts, width: geo.size.width - 32)
+                                if model.pendingViaInbox[key] == true {
+                                    Text("次の区切りで渡します").font(Theme.font(10.5)).foregroundStyle(Theme.gray2)
+                                        .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 4)
+                                }
+                            }
                         }
                         ForEach(queued) { q in
                             let (body, atts) = MessageAttachments.split(q.text)
@@ -259,12 +265,18 @@ struct ConversationView: View {
         case .restart:
             Text("── 新しい会話（覚えは引き継ぎページから読み直す）──").font(Theme.font(10.5)).foregroundStyle(Color(hex: 0xaaaaaa))
                 .frame(maxWidth: .infinity).padding(.vertical, 4)
-        case .request(let text, _):
-            if let text {
-                let (body, atts) = MessageAttachments.split(text)
-                meBubble(body, attachments: atts, width: width)
-            } else {
-                meBubble("（依頼の本文は記録されていません）", width: width)
+        case .request(let text, _, let injected):
+            VStack(alignment: .trailing, spacing: 2) {
+                if let text {
+                    let (body, atts) = MessageAttachments.split(text)
+                    meBubble(body, attachments: atts, width: width)
+                } else {
+                    meBubble("（依頼の本文は記録されていません）", width: width)
+                }
+                if injected {
+                    Text("作業の途中で渡しました").font(Theme.font(10.5)).foregroundStyle(Theme.gray2)
+                        .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 4)
+                }
             }
         case .assistant(let text, _):
             herBubble(text, width: width)
@@ -398,7 +410,7 @@ struct ConversationView: View {
 
     private func composer(_ key: String) -> some View {
         let files = model.attachments[key] ?? []
-        let queued = model.queued(key).count
+        let inboxPending = model.inboxCount(key)
         return VStack(alignment: .leading, spacing: 6) {
             if !files.isEmpty {
                 HStack(spacing: 6) {
@@ -436,7 +448,7 @@ struct ConversationView: View {
                 }.buttonStyle(.plain)
             }
             HStack {
-                Text(queued > 0 ? "順番待ち \(queued)件" : "").font(Theme.font(10.5)).foregroundStyle(Theme.gray2)
+                Text(inboxPending > 0 ? "次の区切りで渡す依頼 \(inboxPending)件" : "").font(Theme.font(10.5)).foregroundStyle(Theme.gray2)
                 Spacer()
                 Text("⌘Enter で送る（変換の確定では送らない）・画像は貼り付け／ドラッグ＆ドロップ")
                     .font(Theme.font(10.5)).foregroundStyle(Theme.gray2).lineLimit(1)

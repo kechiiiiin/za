@@ -48,6 +48,44 @@ public struct RequestQueue {
     }
 }
 
+/// 走っている間に送った依頼の受け箱（`<stateDir>/<キー>.inbox/`）。
+/// フック（inbox-hook.sh）が走っている claude の中から古い順に拾って jsonl に za-inject として差し込む。
+/// 走っていないときの送信（RequestQueue）とは別の置き場。
+public struct Inbox {
+    public let stateDir: URL
+    public init(stateDir: URL) { self.stateDir = stateDir }
+
+    public func dir(_ key: String) -> URL { stateDir.appendingPathComponent("\(key).inbox") }
+    public func deliveredDir(_ key: String) -> URL { dir(key).appendingPathComponent("delivered") }
+
+    /// 原子的に書く（一時名で書いて rename）
+    @discardableResult
+    public func add(_ key: String, text: String, at: Date = Date()) throws -> URL {
+        let d = dir(key)
+        try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        let name = "\(Inbox.stamp(at))-\(UUID().uuidString.lowercased()).txt"
+        let final = d.appendingPathComponent(name)
+        let tmp = d.appendingPathComponent(".\(name).tmp")
+        try text.write(to: tmp, atomically: false, encoding: .utf8)
+        try FileManager.default.moveItem(at: tmp, to: final)
+        return final
+    }
+
+    /// まだフックに拾われていない件数（delivered は数えない）
+    public func pendingCount(_ key: String) -> Int { pendingNames(key).count }
+
+    func pendingNames(_ key: String) -> [String] {
+        let d = dir(key)
+        guard let items = try? FileManager.default.contentsOfDirectory(atPath: d.path) else { return [] }
+        return items.filter { $0.hasSuffix(".txt") && !$0.hasPrefix(".") }.sorted()
+    }
+
+    static func stamp(_ at: Date) -> String {
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.string(from: at).replacingOccurrences(of: ":", with: "")
+    }
+}
+
 /// ヘスティアの会話（複数持てる）。`~/.config/za/hestia-threads.json`
 public struct HestiaThread: Codable, Equatable, Identifiable {
     /// 会話キー（hestia-<uuid>）＝ jsonl の名前

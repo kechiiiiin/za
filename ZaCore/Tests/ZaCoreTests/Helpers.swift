@@ -67,6 +67,9 @@ enum J {
     static func exit(_ at: String, code: Int = 0) -> String {
         json(["type": "za-exit", "key": "k", "at": at, "code": code])
     }
+    static func inject(_ at: String, _ text: String) -> String {
+        json(["type": "za-inject", "key": "k", "at": at, "text": text, "id": UUID().uuidString])
+    }
 
     static func parse(_ lines: [String]) -> Transcript {
         Transcript.parse(lines.joined(separator: "\n"), timeZone: tokyo)

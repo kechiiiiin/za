@@ -193,6 +193,42 @@ final class TranscriptTests: XCTestCase {
         XCTAssertFalse(t.isStreaming)
     }
 
+    func testInjectedRequestAppearsButDoesNotCountAsNewTurn() {
+        let t = J.parse([
+            J.req("2026-12-05T02:00:00Z", "直して"),
+            J.agents("2026-12-05T02:00:10Z", [("w1", "一つ目")]),
+            J.inject("2026-12-05T02:00:20Z", "途中で届いた依頼"),
+            J.toolResult("2026-12-05T02:01:00Z", "w1", "ok"),
+        ])
+        XCTAssertEqual(t.turn, 1, "za-inject は新しい依頼として数えない（同じターンの中）")
+        XCTAssertEqual(t.lastRequestSeq, 1, "lastRequestSeq も進めない")
+        XCTAssertEqual(t.injectedCount, 1)
+        XCTAssertEqual(t.items, [
+            .separator("12/5"),
+            .request(text: "直して", at: J.t("2026-12-05T02:00:00Z")),
+            .worker(id: "w1"),
+            .request(text: "途中で届いた依頼", at: J.t("2026-12-05T02:00:20Z"), injected: true),
+        ])
+        // 作業者の「現在のターン」の判定（WorkerRow）にも影響しない
+        let rows = WorkerRow.rows(t, now: J.t("2026-12-05T02:02:00Z"), pidAlive: true)
+        XCTAssertEqual(rows[0].phase, .finished)
+    }
+
+    func testInjectedRequestDoesNotChangeStateRules() {
+        let withInject = J.parse([
+            J.req("2026-12-05T02:00:00Z", "a"), J.inject("2026-12-05T02:00:05Z", "b"),
+            J.result("【済み】x"), J.exit("2026-12-05T02:01:00Z"),
+        ])
+        let withoutInject = J.parse([
+            J.req("2026-12-05T02:00:00Z", "a"),
+            J.result("【済み】x"), J.exit("2026-12-05T02:01:00Z"),
+        ])
+        let now = J.t("2026-12-05T02:10:00Z")
+        XCTAssertEqual(StateRules.state(of: withInject, pidAlive: false, now: now),
+                       StateRules.state(of: withoutInject, pidAlive: false, now: now))
+        XCTAssertEqual(withInject.turn, withoutInject.turn)
+    }
+
     func testTailReadsOnlyClosedLines() throws {
         let dir = J.tempDir()
         let u = dir.appendingPathComponent("k.jsonl")

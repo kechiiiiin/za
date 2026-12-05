@@ -4,8 +4,9 @@ import Foundation
 public enum ConvItem: Equatable {
     /// 日付などの区切り（── 12/3 ──）
     case separator(String)
-    /// 依頼主の依頼。段階1（leader.sh）の依頼は本文が残っていないので nil
-    case request(text: String?, at: Date?)
+    /// 依頼主の依頼。段階1（leader.sh）の依頼は本文が残っていないので nil。
+    /// injected: 走っている最中にフックが受け箱から差し込んだ依頼（za-inject）。同じターンの中で並ぶ
+    case request(text: String?, at: Date?, injected: Bool = false)
     /// 指示役の言葉（最上位の assistant の text）
     case assistant(text: String, at: Date?)
     /// 作業者の行（Agent / Task の tool_use id）
@@ -100,6 +101,14 @@ public struct Transcript {
         items.compactMap { if case .tool(let id) = $0 { return tools[id] } else { return nil } }
     }
 
+    /// フックが途中で差し込んだ依頼（za-inject）の件数。送信の仮の吹き出しをいつ消すかの合図に使う
+    public var injectedCount: Int {
+        items.reduce(0) { acc, item in
+            if case .request(_, _, let injected) = item, injected { return acc + 1 }
+            return acc
+        }
+    }
+
     public mutating func ingest(line: String) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8),
@@ -119,6 +128,13 @@ public struct Transcript {
             lastRequestAt = at
             turn += 1
             workersInTurn = 0
+        case "za-inject":
+            // フックが走っている最中に受け箱から差し込んだ依頼。新しい依頼として数えない
+            // （turn・lastRequestSeq・lastRequestAt は進めない。同じターンの中に並べるだけ）
+            let at = (obj["at"] as? String).flatMap(ZaTime.parse) ?? lastTime
+            if let at { lastTime = at }
+            addDaySeparator(at)
+            items.append(.request(text: obj["text"] as? String, at: at, injected: true))
         case "za-restart":
             let at = (obj["at"] as? String).flatMap(ZaTime.parse) ?? lastTime
             items.append(.restart(at: at))

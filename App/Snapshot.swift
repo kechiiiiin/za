@@ -58,6 +58,13 @@ final class SnapRunner {
             s.model.expandedToolGroups = []
             s.model.selection = .tanto("techou")
         },
+        Scene(name: "inbox-pending") { s in
+            // 走っている最中に次の依頼を送った直後（受け箱に置いた）の、仮の吹き出し
+            s.model.selection = .tanto("techou")
+            s.model.drafts["techou"] = ""
+            s.model.pendingRequest["techou"] = "重複を消したら、件数もログに残しておいて"
+            s.model.pendingViaInbox["techou"] = true
+        },
         Scene(name: "flash") { s in
             s.memo.closePalette()
             s.memo.flashLines = [8]

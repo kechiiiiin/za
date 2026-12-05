@@ -2,17 +2,48 @@
 # 擬似の claude（テスト用・本物の使用量を使わない）。stream-json らしい行を数秒かけて出す。
 #   FAKE_CLAUDE_DELAY  1歩の秒数（既定 1）
 #   FAKE_CLAUDE_END    最後の目印（既定 【済み】擬似 0.0.1）
+#   FAKE_SLEEP         途中（道具の tool_result の後、フックを呼ぶ前）にもう少し待つ秒数（既定 0）。
+#                      受け箱にテストが2件目を置く時間を作るためのもの
 #   --include-partial-messages が渡されたら、文の前に stream_event（text_delta 数個）と
 #   道具（Bash・Read）の tool_use/tool_result も出す
-sid=""; prev=""; req=""; partial=0
+#   --settings '<JSON>' が渡されたら、PostToolUse の後と Stop の前にそのフックの command を呼ぶ
+#   （座の inbox-hook.sh を本物の claude と同じ呼び方で擬似的に試す）
+sid=""; prev=""; req=""; partial=0; settings=""
 for a in "$@"; do
-  case "${prev}" in --session-id|--resume) sid="${a}" ;; esac
+  case "${prev}" in
+    --session-id|--resume) sid="${a}" ;;
+    --settings) settings="${a}" ;;
+  esac
   [ "${a}" = "--include-partial-messages" ] && partial=1
   prev="${a}"; req="${a}"
 done
 d="${FAKE_CLAUDE_DELAY:-1}"
 end="${FAKE_CLAUDE_END:-【済み】擬似 0.0.1}"
 ts() { date -u +%FT%T.000Z; }
+
+# --settings の JSON から、そのイベントのフックの command を取り出す（無ければ空）
+# FAKE_NO_HOOKS=1 のときは --settings を無視する（runner.sh が「claude が終わった後に受け箱へ
+# 残った分」を拾って --resume で回すことを、競合なしに確かめるためのテスト用の切り替え）
+hook_cmd() {
+  [ "${FAKE_NO_HOOKS:-0}" != 1 ] || return 0
+  [ -n "${settings}" ] || return 0
+  SETTINGS_JSON="${settings}" HOOK_EVENT="$1" python3 -c '
+import json, os
+try:
+    d = json.loads(os.environ["SETTINGS_JSON"])
+    print(d["hooks"][os.environ["HOOK_EVENT"]][0]["hooks"][0]["command"])
+except Exception:
+    pass
+'
+}
+
+# フックを本物の claude と同じ形（フック入力 JSON を標準入力）で呼ぶ。出力（1行 JSON）をそのまま返す
+call_hook() { # event [extra-json-fields （先頭に , が要る）]
+  local event="$1" extra="${2:-}"
+  local cmd; cmd="$(hook_cmd "${event}")"
+  [ -n "${cmd}" ] || return 0
+  printf '{"hook_event_name":"%s"%s}' "${event}" "${extra}" | "${cmd}" 2>/dev/null
+}
 
 # 文を流す: partial のときは stream_event の text_delta を数個（python3 で文字単位に切る。
 # bash の ${v:a:b} は UTF-8 の文字の途中で切れることがあるため使わない）→ 完成版の assistant
@@ -55,6 +86,48 @@ fi
 echo "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_fake1\",\"name\":\"Agent\",\"input\":{\"description\":\"擬似の作業\",\"prompt\":\"擬似の依頼\"}}]},\"parent_tool_use_id\":null,\"session_id\":\"${sid}\",\"timestamp\":\"$(ts)\"}"
 sleep "${d}"; sleep "${d}"
 echo "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"toolu_fake1\",\"type\":\"tool_result\",\"content\":[{\"type\":\"text\",\"text\":\"直しました。commit abc1234\"}]}]},\"parent_tool_use_id\":null,\"session_id\":\"${sid}\",\"timestamp\":\"$(ts)\"}"
+
+# ここが「次の区切り」（道具の tool_result の後）。FAKE_SLEEP で少し延ばしてから PostToolUse を呼ぶ
+sleep "${FAKE_SLEEP:-0}"
+post_out="$(call_hook PostToolUse)"
+if [ -n "${post_out}" ]; then
+  ctx="$(POST_JSON="${post_out}" python3 -c '
+import json, os
+try:
+    d = json.loads(os.environ["POST_JSON"])
+    print(d.get("hookSpecificOutput", {}).get("additionalContext", ""))
+except Exception:
+    pass
+')"
+  if [ -n "${ctx}" ]; then
+    stream_text "次の依頼を途中で受け取りましたわ。\n${ctx}"
+  fi
+fi
+
 sleep "${d}"
+
+# 止まる前に Stop フックを呼ぶ。block なら受け取った旨を出して、もう一度呼ぶ（二度目は block されない想定）
+stop_out="$(call_hook Stop ',"stop_hook_active":false')"
+if [ -n "${stop_out}" ]; then
+  decision="$(STOP_JSON="${stop_out}" python3 -c '
+import json, os
+try:
+    print(json.loads(os.environ["STOP_JSON"]).get("decision", ""))
+except Exception:
+    pass
+')"
+  if [ "${decision}" = "block" ]; then
+    reason="$(STOP_JSON="${stop_out}" python3 -c '
+import json, os
+try:
+    print(json.loads(os.environ["STOP_JSON"]).get("reason", ""))
+except Exception:
+    pass
+')"
+    stream_text "止まる前に受け取りましたわ。\n${reason}"
+    call_hook Stop ',"stop_hook_active":true' >/dev/null
+  fi
+fi
+
 stream_text "$(printf '出しましたわ。\n%s' "${end}")"
 echo "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"出しましたわ。\\n${end}\",\"duration_ms\":4000,\"total_cost_usd\":0.12,\"is_error\":false,\"session_id\":\"${sid}\"}"

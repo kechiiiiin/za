@@ -18,4 +18,5 @@
 {"type": "assistant", "timestamp": "2026-12-05T02:08:10Z", "parent_tool_use_id": null, "message": {"role": "assistant", "content": [{"type": "text", "text": "続きを見ますわね。"}]}}
 {"type": "assistant", "timestamp": "2026-12-05T02:08:15Z", "parent_tool_use_id": null, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu6", "name": "Bash", "input": {"description": "重複チェック", "command": "make dupcheck"}}]}}
 {"type": "user", "timestamp": "2026-12-05T02:08:40Z", "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu6", "is_error": false, "content": [{"type": "text", "text": "3件の重複を見つけた"}]}]}}
+{"type": "za-inject", "key": "k", "at": "2026-12-05T02:08:42Z", "text": "ついでに、直したログの件数も数えておいて", "id": "demo-inject-1"}
 {"type": "assistant", "timestamp": "2026-12-05T02:08:45Z", "parent_tool_use_id": null, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu7", "name": "Edit", "input": {"file_path": "logs/cleanup.py"}}]}}

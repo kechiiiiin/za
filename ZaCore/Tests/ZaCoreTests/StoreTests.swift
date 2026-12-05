@@ -16,6 +16,25 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(q.items("za").count, 1)
     }
 
+    func testInboxAddAndPendingCount() throws {
+        let state = J.tempDir()
+        let inbox = Inbox(stateDir: state)
+        XCTAssertEqual(inbox.pendingCount("demo"), 0)
+        let a = try inbox.add("demo", text: "一つ目", at: J.t("2026-12-05T02:00:00Z"))
+        let b = try inbox.add("demo", text: "二つ目", at: J.t("2026-12-05T02:00:01Z"))
+        XCTAssertEqual(inbox.pendingCount("demo"), 2)
+        XCTAssertEqual(try String(contentsOf: a, encoding: .utf8), "一つ目")
+        XCTAssertEqual(try String(contentsOf: b, encoding: .utf8), "二つ目")
+        XCTAssertTrue(a.lastPathComponent < b.lastPathComponent, "時刻で古い順に並ぶファイル名")
+        XCTAssertEqual(inbox.pendingCount("other"), 0, "キーごとに分かれる")
+
+        // フックが拾う（delivered へ mv）のを模す。delivered は数えない
+        let d = inbox.deliveredDir("demo")
+        try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: a, to: d.appendingPathComponent(a.lastPathComponent))
+        XCTAssertEqual(inbox.pendingCount("demo"), 1)
+    }
+
     func testHestiaThreadTitleIs16Chars() {
         XCTAssertEqual(HestiaThread.title(from: "今日の夜ごはんを決めてほしい。冷蔵庫には鶏むねがある"), "今日の夜ごはんを決めてほしい。冷")
         XCTAssertEqual(HestiaThread.title(from: "一行目\n二行目"), "一行目 二行目")
