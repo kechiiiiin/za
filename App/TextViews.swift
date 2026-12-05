@@ -4,10 +4,18 @@ import ZaCore
 
 // MARK: - 依頼の欄
 
-/// ⌘Enter で送る・変換中（marked text）の Enter では送らない・画像の貼り付けを添付にする
+/// クリップボード／ドラッグの中から、画像ファイルの URL だけを取り出す
+func imageFileURLs(in pb: NSPasteboard) -> [URL] {
+    guard let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] else { return [] }
+    return urls.filter { MessageAttachments.isImageFile($0) }
+}
+
+/// ⌘Enter で送る・変換中（marked text）の Enter では送らない・画像の貼り付け／ドロップを添付にする
 final class ComposerTextView: NSTextView {
     var onSend: (() -> Void)?
     var onPasteImage: ((Data) -> Void)?
+    var onPasteImageFiles: (([URL]) -> Void)?
+    var onDragHover: ((Bool) -> Void)?
     var placeholder = ""
 
     override func keyDown(with event: NSEvent) {
@@ -32,12 +40,45 @@ final class ComposerTextView: NSTextView {
 
     override func paste(_ sender: Any?) {
         let pb = NSPasteboard.general
+        let imageFiles = imageFileURLs(in: pb)
+        if !imageFiles.isEmpty {
+            onPasteImageFiles?(imageFiles)
+            return
+        }
         let hasText = pb.string(forType: .string) != nil
         if !hasText, let data = pb.data(forType: .png) ?? pb.data(forType: .tiff) {
             onPasteImage?(data)
             return
         }
         super.paste(sender)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if !imageFileURLs(in: sender.draggingPasteboard).isEmpty {
+            onDragHover?(true)
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if !imageFileURLs(in: sender.draggingPasteboard).isEmpty { return .copy }
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        onDragHover?(false)
+        super.draggingExited(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let files = imageFileURLs(in: sender.draggingPasteboard)
+        onDragHover?(false)
+        if !files.isEmpty {
+            onPasteImageFiles?(files)
+            return true
+        }
+        return super.performDragOperation(sender)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -64,6 +105,8 @@ struct ComposerField: NSViewRepresentable {
     var focusToken: String
     var onSend: () -> Void
     var onPasteImage: (Data) -> Void
+    var onPasteImageFiles: ([URL]) -> Void = { _ in }
+    var onDragHover: (Bool) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -89,6 +132,7 @@ struct ComposerField: NSViewRepresentable {
         tv.autoresizingMask = [.width]
         tv.textContainer?.widthTracksTextView = true
         tv.delegate = context.coordinator
+        tv.registerForDraggedTypes(tv.registeredDraggedTypes + [.fileURL])
         scroll.documentView = tv
         context.coordinator.textView = tv
         return scroll
@@ -99,6 +143,8 @@ struct ComposerField: NSViewRepresentable {
         guard let tv = scroll.documentView as? ComposerTextView else { return }
         tv.onSend = onSend
         tv.onPasteImage = onPasteImage
+        tv.onPasteImageFiles = onPasteImageFiles
+        tv.onDragHover = onDragHover
         if tv.placeholder != placeholder { tv.placeholder = placeholder; tv.needsDisplay = true }
         if tv.string != text && !tv.hasMarkedText() {
             tv.string = text

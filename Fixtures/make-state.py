@@ -1,11 +1,37 @@
 #!/usr/bin/env python3
 """make snap 用の擬似の jsonl を Fixtures/state/ に書く（中身は作りもの。実在の人・場所は書かない）。
 「いま」は 2026-12-05T02:12:00Z（JST 11:12）。走っている扱いのキーは state/alive.txt。"""
-import json, os
+import json, os, struct, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "state")
 os.makedirs(OUT, exist_ok=True)
+
+
+def _png_chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+
+
+def write_sample_png(path, w=64, h=40):
+    """依存なしの作りもの画像（添付つきの吹き出しを snap に出すためのダミー）。"""
+    sig = b"\x89PNG\r\n\x1a\n"
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)  # 8bit RGB
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)  # filter: none
+        for x in range(w):
+            raw += bytes([(x * 255) // max(1, w - 1), (y * 255) // max(1, h - 1), 180])
+    idat = zlib.compress(bytes(raw))
+    with open(path, "wb") as f:
+        f.write(sig + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b""))
+
+
+ATTACHMENTS = os.path.join(OUT, "attachments")
+os.makedirs(ATTACHMENTS, exist_ok=True)
+write_sample_png(os.path.join(ATTACHMENTS, "sample.png"))
+# コミットする jsonl には実在のパス（手元の在りか）を書かない。make snap が読むとき
+# Snapshot.swift がこの印を実際の Fixtures/state の在りかに置き換える
+SAMPLE_PNG = "{{FIXTURES_STATE}}/attachments/sample.png"
 
 def req(at, text): return {"type": "za-request", "key": "k", "sid": "s", "at": at, "text": text}
 def text(at, s): return {"type": "assistant", "timestamp": at, "parent_tool_use_id": None,
@@ -38,7 +64,7 @@ def bump(at, sec):
 
 S = {}
 S["kakera-cho"] = (
-    turn("2026-12-03T12:40:00Z", "予定はカレンダー名で絞って。仕事の分だけ出す",
+    turn("2026-12-03T12:40:00Z", "予定はカレンダー名で絞って。仕事の分だけ出す\n\n添付: " + SAMPLE_PNG,
          "引き継ぎを読みましたわ。設定に「出すカレンダー」を足して、作業者に頼みますわね。",
          [("w-k1", "予定をカレンダー名で絞る", "ios/AGENTS.md を読み、CalendarFilter を Core に足す。受け入れ条件: make unit が通る",
            "2026-12-03T12:41:00Z", "2026-12-03T12:44:38Z", "ios/AGENTS.md を読んだ\nCalendarFilter を Core に追加\nmake unit → 51 passed\nmake snap SCENE=day.events → PNG\ncommit 7a7bec5")],

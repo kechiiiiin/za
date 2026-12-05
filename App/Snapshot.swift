@@ -68,9 +68,25 @@ final class SnapRunner {
         let configDir = tmp.appendingPathComponent("config")
         try? fm.copyItem(at: fixtures.appendingPathComponent("config"), to: configDir)
 
+        // state/*.jsonl はコミットするため実在のパス（手元の在りか）を書けない。
+        // {{FIXTURES_STATE}} という印を、ここで実際の Fixtures/state の在りかに置き換えてから使う
+        let srcState = fixtures.appendingPathComponent("state")
+        let stateDir = tmp.appendingPathComponent("state")
+        try? fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        for name in (try? fm.contentsOfDirectory(atPath: srcState.path)) ?? [] {
+            let src = srcState.appendingPathComponent(name)
+            let dst = stateDir.appendingPathComponent(name)
+            if name.hasSuffix(".jsonl"), let content = try? String(contentsOf: src, encoding: .utf8) {
+                let replaced = content.replacingOccurrences(of: "{{FIXTURES_STATE}}", with: srcState.path)
+                try? replaced.write(to: dst, atomically: true, encoding: .utf8)
+            } else {
+                try? fm.copyItem(at: src, to: dst)
+            }
+        }
+
         let config = ZaConfig(vaultRoot: fixtures.appendingPathComponent("vault").path,
                               rulesDir: fixtures.appendingPathComponent("rules").path,
-                              stateDir: fixtures.appendingPathComponent("state").path,
+                              stateDir: stateDir.path,
                               claudePath: "/usr/bin/false", hestiaPage: "hestia/いま.md")
         let aliveText = (try? String(contentsOf: fixtures.appendingPathComponent("state/alive.txt"), encoding: .utf8)) ?? ""
         let alive = Set(aliveText.split(whereSeparator: \.isNewline).map(String.init))

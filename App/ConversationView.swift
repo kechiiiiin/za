@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 import ZaCore
 
 /// 真ん中: 選んだ相手との会話・作業者の行・依頼の欄
@@ -6,6 +8,8 @@ struct ConversationView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var memo: MemoModel
     @State private var composerHeight: CGFloat = 40
+    @State private var composerDropHover = false
+    @State private var wholeDropHover = false
 
     var body: some View {
         let key = model.currentKey
@@ -17,6 +21,21 @@ struct ConversationView: View {
             composer(key)
         }
         .background(Theme.bg)
+        .overlay(RoundedRectangle(cornerRadius: 0).stroke(wholeDropHover ? Theme.accent : .clear, lineWidth: 3))
+        .onDrop(of: ["public.file-url"], isTargeted: $wholeDropHover) { handleDrop($0) }
+    }
+
+    /// 会話の欄全体へのドロップ（依頼の欄そのものは ComposerTextView 側で受ける）
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        let candidates = providers.filter { $0.canLoadObject(ofClass: URL.self) }
+        guard !candidates.isEmpty else { return false }
+        for provider in candidates {
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                guard let url, MessageAttachments.isImageFile(url) else { return }
+                DispatchQueue.main.async { model.attachImageFiles([url]) }
+            }
+        }
+        return true
     }
 
     // MARK: 見出し
@@ -68,7 +87,8 @@ struct ConversationView: View {
                             itemView(item, transcript: t, workers: workers, width: geo.size.width - 32)
                         }
                         ForEach(queued) { q in
-                            meBubble(q.text + "\n（順番待ち）", width: geo.size.width - 32)
+                            let (body, atts) = MessageAttachments.split(q.text)
+                            meBubble((body.isEmpty ? "" : body + "\n") + "（順番待ち）", attachments: atts, width: geo.size.width - 32)
                         }
                         Color.clear.frame(height: 1).id("bottom")
                     }
@@ -91,7 +111,12 @@ struct ConversationView: View {
             Text("── 新しい会話（覚えは引き継ぎページから読み直す）──").font(Theme.font(10.5)).foregroundStyle(Color(hex: 0xaaaaaa))
                 .frame(maxWidth: .infinity).padding(.vertical, 4)
         case .request(let text, _):
-            meBubble(text ?? "（依頼の本文は記録されていません）", width: width)
+            if let text {
+                let (body, atts) = MessageAttachments.split(text)
+                meBubble(body, attachments: atts, width: width)
+            } else {
+                meBubble("（依頼の本文は記録されていません）", width: width)
+            }
         case .assistant(let text, _):
             herBubble(text, width: width)
         case .worker(let id):
@@ -99,15 +124,35 @@ struct ConversationView: View {
         }
     }
 
-    private func meBubble(_ text: String, width: CGFloat) -> some View {
+    private func meBubble(_ text: String, attachments: [String] = [], width: CGFloat) -> some View {
         HStack {
             Spacer(minLength: 0)
-            Text(text).font(Theme.font(13)).foregroundStyle(.white)
-                .textSelection(.enabled)
-                .padding(.horizontal, 10).padding(.vertical, 7)
-                .background(UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 12,
-                                                   bottomTrailingRadius: 3, topTrailingRadius: 12).fill(Theme.accent))
-                .frame(maxWidth: max(120, width * 0.78), alignment: .trailing)
+            VStack(alignment: .trailing, spacing: 6) {
+                if !text.isEmpty {
+                    Text(text).font(Theme.font(13)).foregroundStyle(.white).textSelection(.enabled)
+                }
+                if !attachments.isEmpty { attachmentThumbnails(attachments) }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 12,
+                                               bottomTrailingRadius: 3, topTrailingRadius: 12).fill(Theme.accent))
+            .frame(maxWidth: max(120, width * 0.78), alignment: .trailing)
+        }
+    }
+
+    /// 送った添付の縮小図（高さ 120px・角丸）。押すと NSWorkspace で開く
+    private func attachmentThumbnails(_ paths: [String]) -> some View {
+        HStack(spacing: 6) {
+            ForEach(paths, id: \.self) { p in
+                let url = URL(fileURLWithPath: p)
+                if let img = NSImage(contentsOf: url) {
+                    Image(nsImage: img).resizable().scaledToFit().frame(height: 120)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .onTapGesture { NSWorkspace.shared.open(url) }
+                } else {
+                    Text("（画像が見つかりません）").font(Theme.font(11)).foregroundStyle(Color.white.opacity(0.85))
+                }
+            }
         }
     }
 
@@ -188,6 +233,18 @@ struct ConversationView: View {
 
     // MARK: 依頼の欄
 
+    /// NSOpenPanel で画像を複数選んで添付にする
+    private func pickImages() {
+        let panel = NSOpenPanel()
+        panel.title = "画像を添付"
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.image]
+        guard panel.runModal() == .OK else { return }
+        model.attachImageFiles(panel.urls)
+    }
+
     private func composer(_ key: String) -> some View {
         let files = model.attachments[key] ?? []
         let queued = model.queued(key).count
@@ -208,15 +265,19 @@ struct ConversationView: View {
                 }
             }
             HStack(alignment: .bottom, spacing: 8) {
+                SmallButton(title: "📎 画像を添付") { pickImages() }
                 ComposerField(text: Binding(get: { model.drafts[key] ?? "" }, set: { model.drafts[key] = $0 }),
                               height: $composerHeight,
                               placeholder: model.isHestia ? "ヘスティアに話しかける" : "\(model.currentTanto?.name ?? "")への依頼を書く",
                               focusToken: key,
                               onSend: { model.send() },
-                              onPasteImage: { model.attachImage($0) })
+                              onPasteImage: { model.attachImage($0) },
+                              onPasteImageFiles: { model.attachImageFiles($0) },
+                              onDragHover: { composerDropHover = $0 })
                     .frame(height: composerHeight)
                     .background(RoundedRectangle(cornerRadius: 9).fill(Color.white))
-                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color(hex: 0xcccccc), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 9)
+                        .stroke(composerDropHover ? Theme.accent : Color(hex: 0xcccccc), lineWidth: composerDropHover ? 2 : 1))
                 Button { model.send() } label: {
                     Text("送る").font(Theme.font(13)).foregroundStyle(.white)
                         .padding(.horizontal, 14).padding(.vertical, 9)
@@ -226,7 +287,7 @@ struct ConversationView: View {
             HStack {
                 Text(queued > 0 ? "順番待ち \(queued)件" : "").font(Theme.font(10.5)).foregroundStyle(Theme.gray2)
                 Spacer()
-                Text("⌘Enter で送る（変換の確定では送らない）・スクショは貼り付け")
+                Text("⌘Enter で送る（変換の確定では送らない）・画像は貼り付け／ドラッグ＆ドロップ")
                     .font(Theme.font(10.5)).foregroundStyle(Theme.gray2).lineLimit(1)
             }
             if let n = model.notice {

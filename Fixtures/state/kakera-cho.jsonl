@@ -1,4 +1,4 @@
-{"type": "za-request", "key": "k", "sid": "s", "at": "2026-12-03T12:40:00Z", "text": "予定はカレンダー名で絞って。仕事の分だけ出す"}
+{"type": "za-request", "key": "k", "sid": "s", "at": "2026-12-03T12:40:00Z", "text": "予定はカレンダー名で絞って。仕事の分だけ出す\n\n添付: {{FIXTURES_STATE}}/attachments/sample.png"}
 {"type": "system", "subtype": "init", "session_id": "sess"}
 {"type": "assistant", "timestamp": "2026-12-03T12:40:20Z", "parent_tool_use_id": null, "message": {"role": "assistant", "content": [{"type": "text", "text": "引き継ぎを読みましたわ。設定に「出すカレンダー」を足して、作業者に頼みますわね。"}]}}
 {"type": "assistant", "timestamp": "2026-12-03T12:41:00Z", "parent_tool_use_id": null, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "w-k1", "name": "Agent", "input": {"description": "予定をカレンダー名で絞る", "prompt": "ios/AGENTS.md を読み、CalendarFilter を Core に足す。受け入れ条件: make unit が通る", "subagent_type": "general-purpose", "model": "sonnet"}}]}}

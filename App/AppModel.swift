@@ -288,15 +288,49 @@ final class AppModel: ObservableObject {
 
     // MARK: - 添付
 
+    /// クリップボードの画像データ（png/tiff）を添付にする
     func attachImage(_ data: Data) {
+        guard let image = NSImage(data: data) else { notice = "画像を読み込めませんでした"; return }
+        saveAttachment(image)
+    }
+
+    /// Finder でコピー／ドロップした画像ファイルを（複数）添付にする
+    func attachImageFiles(_ urls: [URL]) {
+        for url in urls {
+            guard let image = NSImage(contentsOf: url) else { notice = "画像を読み込めませんでした: \(url.lastPathComponent)"; continue }
+            saveAttachment(image)
+        }
+    }
+
+    /// 長辺が maxSide を超える画像は縮め、attachments/ に png で保存する（元ファイルは直接参照しない）
+    private func saveAttachment(_ image: NSImage, maxSide: CGFloat = 3000) {
         let dir = config.stateURL.appendingPathComponent("attachments")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("\(UUID().uuidString.lowercased()).png")
-        guard let rep = NSBitmapImageRep(data: data), let png = rep.representation(using: .png, properties: [:]) else { return }
+        guard let png = Self.pngData(for: image, maxSide: maxSide) else { notice = "画像を保存できませんでした"; return }
         do {
             try png.write(to: url)
             attachments[currentKey, default: []].append(url)
         } catch { notice = "画像を保存できませんでした: \(error)" }
+    }
+
+    private static func pngData(for image: NSImage, maxSide: CGFloat) -> Data? {
+        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        let w = CGFloat(rep.pixelsWide), h = CGFloat(rep.pixelsHigh)
+        guard w > 0, h > 0 else { return rep.representation(using: .png, properties: [:]) }
+        let scale = max(w, h) > maxSide ? maxSide / max(w, h) : 1
+        guard scale < 1 else { return rep.representation(using: .png, properties: [:]) }
+        let newSize = NSSize(width: (w * scale).rounded(), height: (h * scale).rounded())
+        guard let cg = rep.cgImage else { return rep.representation(using: .png, properties: [:]) }
+        let resized = NSImage(size: newSize)
+        resized.lockFocus()
+        NSGraphicsContext.current?.imageInterpolation = .high
+        NSImage(cgImage: cg, size: .zero).draw(in: NSRect(origin: .zero, size: newSize))
+        resized.unlockFocus()
+        guard let tiff2 = resized.tiffRepresentation, let rep2 = NSBitmapImageRep(data: tiff2) else {
+            return rep.representation(using: .png, properties: [:])
+        }
+        return rep2.representation(using: .png, properties: [:])
     }
 
     func removeAttachment(_ url: URL) {
