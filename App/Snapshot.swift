@@ -108,6 +108,21 @@ final class SnapRunner {
             s.memo.toast = "かけら帳担当が書き足しました"
             s.memo.loadGeneration += 1
         },
+        Scene(name: "drag") { s in
+            // ドラッグ中の見た目（担当「スライド」を持ち上げて、フォルダ「アプリ」の見出しの上）。
+            // 実際のドラッグは撮れないので、落とし先の状態だけ入れて描く
+            s.model.collapsedFolders = []
+            s.model.dragging = .tanto("slide")
+            s.model.dropTarget = .folder("アプリ")
+            s.model.selection = .tanto("radio")
+        },
+        Scene(name: "drag-line") { s in
+            // 担当の間に落とすときの線
+            s.model.collapsedFolders = []
+            s.model.dragging = .tanto("slide")
+            s.model.dropTarget = .beforeTanto("radio")
+            s.model.selection = .tanto("radio")
+        },
     ]
 
     func run() {

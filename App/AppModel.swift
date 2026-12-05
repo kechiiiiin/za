@@ -470,6 +470,46 @@ final class AppModel: ObservableObject {
         edit("フォルダへ移せませんでした") { try store.setFolder(tantoID: id, folder: folder) }
     }
 
+    // MARK: ドラッグでの並べ替え（左の一覧）
+
+    /// 持ち上げているもの（担当 or フォルダ）。ヘスティアのスレッド・タスクの行は対象外
+    enum SidebarDrag: Equatable { case tanto(String), folder(String) }
+    /// 落とす先（線・ハイライトで示す）: 担当の手前／フォルダの見出し／「フォルダの外」の見出し
+    enum SidebarDrop: Equatable { case beforeTanto(String), folder(String), outside }
+
+    @Published var dragging: SidebarDrag?
+    @Published var dropTarget: SidebarDrop?
+
+    /// 持ち上げているものを、その先へ落とせるか
+    func canDrop(_ target: SidebarDrop) -> Bool {
+        switch (dragging, target) {
+        case (.tanto, _): return true
+        case (.folder, .folder), (.folder, .outside): return true
+        default: return false
+        }
+    }
+
+    /// 落とす。担当: 見出しへ＝そのフォルダの最後・「フォルダの外」へ＝外の最後・担当の手前へ＝そこへ並べ替え
+    /// フォルダ: 別のフォルダの見出しへ＝その手前・「フォルダの外」へ＝最後
+    func drop(on target: SidebarDrop) {
+        defer { dragging = nil; dropTarget = nil }
+        guard canDrop(target), let drag = dragging else { return }
+        switch (drag, target) {
+        case (.tanto(let id), .folder(let f)):
+            edit("移せませんでした") { try store.placeTanto(id: id, folder: f, before: nil) }
+        case (.tanto(let id), .outside):
+            edit("移せませんでした") { try store.placeTanto(id: id, folder: nil, before: nil) }
+        case (.tanto(let id), .beforeTanto(let other)):
+            let f = tantos.first { $0.id == other }.flatMap { FolderRules.normalize($0.folder) }
+            edit("並べ替えられませんでした") { try store.placeTanto(id: id, folder: f, before: other) }
+        case (.folder(let name), .folder(let f)):
+            if name != f { edit("並べ替えられませんでした") { try store.placeFolder(name, before: f) } }
+        case (.folder(let name), .outside):
+            edit("並べ替えられませんでした") { try store.placeFolder(name, before: nil) }
+        default: break
+        }
+    }
+
     func askRenameFolder(_ old: String) {
         ask = AskRequest(label: "フォルダ「\(old)」の新しい名前", okTitle: "変える", initial: old) { [weak self] name in
             guard let self, FolderRules.normalize(name) != old else { return }

@@ -59,6 +59,8 @@ struct ListScreen: View {
                 HStack(spacing: 6) {
                     Image(systemName: collapsed ? "chevron.right" : "chevron.down")
                         .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.gray).frame(width: 14)
+                    Image(systemName: collapsed ? "folder.fill" : "folder")
+                        .font(.system(size: 16)).foregroundStyle(Theme.accent).frame(width: 22)
                     Text(f).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(hex: 0x555555))
                         .lineLimit(1).layoutPriority(1)
                     Spacer(minLength: 4)

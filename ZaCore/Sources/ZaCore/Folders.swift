@@ -142,6 +142,36 @@ extension ConfigStore {
         try saveFolders(order + (f.map { [$0] } ?? []))
     }
 
+    /// 担当を置き直す（ドラッグでの移動・並べ替え）。folder へ入れ（nil でフォルダの外）、
+    /// before の担当の手前へ。before が nil なら、その folder の最後へ。tanto.json の並びがそのまま一覧の順になる
+    public func placeTanto(id: String, folder: String?, before: String?) throws {
+        let f = FolderRules.normalize(folder)
+        if let f, f.count > FolderRules.maxName { throw TantoEditError.badFolder("フォルダの名前が長すぎます（\(FolderRules.maxName)文字まで）") }
+        let order = try folderOrder()
+        try editTantoJSON { list in
+            guard let i = list.firstIndex(where: { $0["id"] as? String == id }) else { throw TantoEditError.notFound(id) }
+            var item = list.remove(at: i)
+            if let f { item["folder"] = f } else { item.removeValue(forKey: "folder") }
+            var at: Int
+            if before == id { at = i }
+            else if let before, let j = list.firstIndex(where: { $0["id"] as? String == before }) { at = j }
+            else if let last = list.lastIndex(where: { FolderRules.normalize($0["folder"] as? String) == f }) { at = last + 1 }
+            else { at = list.count }
+            at = min(max(at, 0), list.count)
+            list.insert(item, at: at)
+        }
+        try saveFolders(order + (f.map { [$0] } ?? []))
+    }
+
+    /// フォルダを並べ替える（folders.json の順）。before の手前へ。nil なら最後へ
+    public func placeFolder(_ name: String, before: String?) throws {
+        var order = try folderOrder()
+        guard let n = FolderRules.normalize(name), order.contains(n) else { throw TantoEditError.badFolder("フォルダが見つかりません: \(name)") }
+        order.removeAll { $0 == n }
+        if let b = FolderRules.normalize(before), let j = order.firstIndex(of: b) { order.insert(n, at: j) } else { order.append(n) }
+        try saveFolders(order)
+    }
+
     /// フォルダの名前を変える（中の担当の folder も書き換える・並びの位置はそのまま）
     public func renameFolder(_ old: String, to new: String) throws {
         let order = try folderOrder()

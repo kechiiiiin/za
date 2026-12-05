@@ -18,7 +18,10 @@ struct SidebarView: View {
                     TextLink(title: "＋ 新しい会話", size: 11.5) { model.newThread() }
                         .padding(.leading, 18).padding(.top, 4).padding(.bottom, 6)
                     let sections = model.sections
-                    ForEach(sections, id: \.folder) { sec in section(sec, hasFolders: sections.contains { $0.folder != nil }) }
+                    let hasFolders = sections.contains { $0.folder != nil }
+                    ForEach(sections, id: \.folder) { sec in section(sec, hasFolders: hasFolders) }
+                    // フォルダの外が空でも、見出しは出す（担当をフォルダから出す落とし先）
+                    if hasFolders && !sections.contains(where: { $0.folder == nil }) { outsideHeader }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -106,8 +109,7 @@ struct SidebarView: View {
             }
         } else {
             if hasFolders {
-                Text("フォルダの外").font(Theme.font(10.5, .bold)).foregroundStyle(Theme.gray)
-                    .padding(.horizontal, 6).padding(.top, 12).padding(.bottom, 4)
+                outsideHeader
             } else {
                 Spacer().frame(height: 8)
             }
@@ -115,14 +117,36 @@ struct SidebarView: View {
         }
     }
 
+    /// 「フォルダの外」の見出し（アイコン無し）。ここへ落とすとフォルダから出る（フォルダなら最後へ）
+    private var outsideHeader: some View {
+        let hot = model.dropTarget == .outside
+        return Text("フォルダの外").font(Theme.font(10.5, .bold)).foregroundStyle(Theme.gray)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(hot ? Theme.accent.opacity(0.18) : Color.clear))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(hot ? Theme.accent : Color.clear, lineWidth: 1.5))
+            .padding(.top, 8).padding(.bottom, 0)
+            .contentShape(Rectangle())
+            .onDrop(of: [.text], delegate: SidebarDropDelegate(target: .outside, model: model))
+    }
+
+    /// 落とす位置の線（担当の手前・フォルダの手前）
+    private var dropLine: some View {
+        Rectangle().fill(Theme.accent).frame(height: 2).padding(.horizontal, 4)
+    }
+
     /// フォルダの見出し（▾／▸ でたたむ）。たたんでいるときは中の確認待ち・動いているの数
     private func folderHeader(_ f: String, _ sec: TantoSection) -> some View {
         let collapsed = model.isCollapsed(f)
         let c = model.counts(sec)
         return Button { model.toggleFolder(f) } label: {
-            HStack(spacing: 5) {
-                Text(collapsed ? "▸" : "▾").font(Theme.font(10)).foregroundStyle(Theme.gray)
-                    .frame(width: 10, alignment: .center)
+            HStack(spacing: 3) {
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.gray)
+                    .frame(width: 8, alignment: .center)
+                Image(systemName: collapsed ? "folder.fill" : "folder")
+                    .font(.system(size: 12)).foregroundStyle(Theme.accent)
+                    .frame(width: 16, alignment: .center)
                 Text(f).font(Theme.font(12, .bold)).foregroundStyle(Color(hex: 0x555555)).lineLimit(1).truncationMode(.tail)
                     .layoutPriority(1)
                 Spacer(minLength: 4)
@@ -134,11 +158,26 @@ struct SidebarView: View {
                     }
                 }
             }
-            .padding(.horizontal, 6).padding(.vertical, 5)
+            .padding(.horizontal, 4).padding(.vertical, 5)
             .hoverRow(selected: false, radius: 6)
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .top) {
+            if model.dropTarget == .folder(f), case .folder? = model.dragging { dropLine }
+        }
+        .overlay {
+            if model.dropTarget == .folder(f), case .tanto? = model.dragging {
+                RoundedRectangle(cornerRadius: 6).stroke(Theme.accent, lineWidth: 1.5)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.accent.opacity(0.18)))
+                    .allowsHitTesting(false)
+            }
+        }
         .padding(.top, 8)
+        .onDrag {
+            model.dragging = .folder(f); model.dropTarget = nil
+            return NSItemProvider(object: f as NSString)
+        }
+        .onDrop(of: [.text], delegate: SidebarDropDelegate(target: .folder(f), model: model))
         .help(collapsed ? "開く" : "たたむ")
         .contextMenu {
             Button("名前を変える…") { model.askRenameFolder(f) }
@@ -152,7 +191,7 @@ struct SidebarView: View {
     private func miniBadge(_ text: String, _ kind: Badge.Kind) -> some View {
         let c = Theme.badgeColors(kind)
         return Text(text).font(Theme.font(9, .semibold)).lineLimit(1).fixedSize()
-            .padding(.horizontal, 5).padding(.vertical, 1)
+            .padding(.horizontal, 4).padding(.vertical, 1)
             .foregroundStyle(c.fg).background(Capsule().fill(c.bg))
     }
 
@@ -170,6 +209,14 @@ struct SidebarView: View {
             .hoverRow(selected: selected)
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .top) {
+            if model.dropTarget == .beforeTanto(t.id) { dropLine }
+        }
+        .onDrag {
+            model.dragging = .tanto(t.id); model.dropTarget = nil
+            return NSItemProvider(object: t.id as NSString)
+        }
+        .onDrop(of: [.text], delegate: SidebarDropDelegate(target: .beforeTanto(t.id), model: model))
         .padding(.leading, indent)
         .contextMenu { tantoMenu(t) }
         ForEach(model.visibleTasks(t.id), id: \.0.key) { (r, p) in taskRow(r, p).padding(.leading, indent) }
@@ -191,4 +238,16 @@ struct SidebarView: View {
         Divider()
         Button("担当を外す…") { model.confirmRemoveTanto(t.id) }
     }
+}
+
+/// 左の一覧のドロップ先。持ち上げているもの（model.dragging）に合うときだけ受ける
+struct SidebarDropDelegate: DropDelegate {
+    let target: AppModel.SidebarDrop
+    let model: AppModel
+
+    func validateDrop(info: DropInfo) -> Bool { model.canDrop(target) }
+    func dropEntered(info: DropInfo) { if model.canDrop(target) { model.dropTarget = target } }
+    func dropExited(info: DropInfo) { if model.dropTarget == target { model.dropTarget = nil } }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: model.canDrop(target) ? .move : .forbidden) }
+    func performDrop(info: DropInfo) -> Bool { model.drop(on: target); return true }
 }

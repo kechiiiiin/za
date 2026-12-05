@@ -175,4 +175,69 @@ final class FolderTests: XCTestCase {
             RelayMirror.tanto(t("b"), state: .idle, runningTasks: 0, transcript: Transcript()))) as! [String: Any]
         XCTAssertNil(none["folder"], "フォルダの外なら載せない")
     }
+
+    // MARK: - ドラッグでの並べ替え
+
+    private let four = """
+    [
+      {"id": "a", "name": "A", "workdir": "/tmp", "rules": ["common.md"], "folder": "畑", "handoff": "h.md"},
+      {"id": "b", "name": "B", "workdir": "/tmp", "rules": ["common.md"], "folder": "畑"},
+      {"id": "c", "name": "C", "workdir": "/tmp", "rules": ["common.md"], "folder": "蔵", "extra": {"keep": 1}},
+      {"id": "d", "name": "D", "workdir": "/tmp", "rules": ["common.md"]}
+    ]
+    """
+
+    private func layout(_ s: ConfigStore) throws -> [String] {
+        FolderRules.sections(try s.loadTanto(), folders: s.loadFolders())
+            .map { ($0.folder ?? "外") + ":" + $0.tantos.map(\.id).joined() }
+    }
+
+    func testPlaceTantoIntoFolderEnd() throws {
+        let s = try store(four)
+        try s.placeTanto(id: "d", folder: "畑", before: nil)
+        XCTAssertEqual(try layout(s), ["畑:abd", "蔵:c"])
+        try s.placeTanto(id: "a", folder: "蔵", before: nil)
+        XCTAssertEqual(try layout(s), ["畑:bd", "蔵:ca"])
+        XCTAssertEqual(try raw(s).first { $0["id"] as? String == "a" }?["handoff"] as? String, "h.md", "handoff を落とさない")
+        XCTAssertEqual(s.loadFolders(), ["畑", "蔵"])
+    }
+
+    func testPlaceTantoReorderWithinFolder() throws {
+        let s = try store(four)
+        try s.placeTanto(id: "b", folder: "畑", before: "a")
+        XCTAssertEqual(try layout(s), ["畑:ba", "蔵:c", "外:d"])
+        try s.placeTanto(id: "b", folder: "畑", before: nil)
+        XCTAssertEqual(try layout(s), ["畑:ab", "蔵:c", "外:d"])
+        try s.placeTanto(id: "a", folder: "畑", before: "a")
+        XCTAssertEqual(try layout(s), ["畑:ab", "蔵:c", "外:d"], "自分の手前は動かない")
+    }
+
+    func testPlaceTantoBetweenOthersChangesFolder() throws {
+        let s = try store(four)
+        try s.placeTanto(id: "d", folder: "畑", before: "b")
+        XCTAssertEqual(try layout(s), ["畑:adb", "蔵:c"])
+        XCTAssertEqual(try raw(s).first { $0["id"] as? String == "d" }?["folder"] as? String, "畑")
+    }
+
+    func testPlaceTantoOutOfFolder() throws {
+        let s = try store(four)
+        try s.placeTanto(id: "c", folder: nil, before: nil)
+        XCTAssertEqual(try layout(s), ["畑:ab", "蔵:", "外:dc"], "空になったフォルダは残る")
+        XCTAssertNil(try raw(s).first { $0["id"] as? String == "c" }?["folder"])
+        XCTAssertEqual((try raw(s).first { $0["id"] as? String == "c" }?["extra"] as? [String: Any])?["keep"] as? Int, 1)
+        try s.placeTanto(id: "a", folder: nil, before: "d")
+        XCTAssertEqual(try layout(s), ["畑:b", "蔵:", "外:adc"])
+        XCTAssertThrowsError(try s.placeTanto(id: "zzz", folder: nil, before: nil))
+    }
+
+    func testPlaceFolderReorders() throws {
+        let s = try store(four)
+        try s.placeFolder("蔵", before: "畑")
+        XCTAssertEqual(s.loadFolders(), ["蔵", "畑"])
+        XCTAssertEqual(try layout(s), ["蔵:c", "畑:ab", "外:d"])
+        try s.placeFolder("蔵", before: nil)
+        XCTAssertEqual(s.loadFolders(), ["畑", "蔵"])
+        XCTAssertEqual(try raw(s).count, 4, "担当は動かさない")
+        XCTAssertThrowsError(try s.placeFolder("無い", before: nil))
+    }
 }
