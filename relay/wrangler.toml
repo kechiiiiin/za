@@ -1,0 +1,19 @@
+# 座の中継（za-relay）。iPhone ⇄ Cloudflare（この Worker＋D1）⇄ Mac の座。
+# 鍵は Bearer の合言葉2本（secret MAC_TOKEN・PHONE_TOKEN）。値はリポジトリに書かない（README の手順）
+name = "za-relay"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+# workers.dev の素のホスト名を生やさない。口は za.kechiiiiin.com だけ
+workers_dev = false
+
+[[routes]]
+pattern = "za.kechiiiiin.com"
+custom_domain = true
+
+# database_id は `npx wrangler d1 create za-relay` の出力を貼る（README「初回」）
+[[d1_databases]]
+binding = "DB"
+database_name = "za-relay"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
