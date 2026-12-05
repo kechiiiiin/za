@@ -62,11 +62,13 @@ public struct TaskStore {
     }
 }
 
-/// タスクの状態（作業中・済み・中断）。jsonl と pid だけから決まる。目印（【済み】）は見ない
+/// タスクの状態（作業中・済み・中断・止めた）。jsonl と pid だけから決まる。目印（【済み】）は見ない
 public enum TaskPhase: Equatable {
     case working(since: Date?)
     case finished(at: Date?)
     case interrupted(at: Date?)
+    /// 依頼主が座の「止める」で止めた（最後の依頼の後に za-stopped）。中断の一種
+    case stopped(at: Date?)
 
     public var isWorking: Bool { if case .working = self { return true } else { return false } }
 
@@ -76,6 +78,7 @@ public enum TaskPhase: Equatable {
         case .working: return "running"
         case .finished: return "done"
         case .interrupted: return "interrupted"
+        case .stopped: return "stopped"
         }
     }
 
@@ -83,7 +86,7 @@ public enum TaskPhase: Equatable {
     public var endedAt: Date? {
         switch self {
         case .working: return nil
-        case .finished(let at), .interrupted(let at): return at
+        case .finished(let at), .interrupted(let at), .stopped(let at): return at
         }
     }
 }
@@ -95,6 +98,8 @@ public enum TaskRules {
     public static let startGrace: TimeInterval = 15
 
     public static func phase(of t: Transcript, pidAlive: Bool, created: Date?, now: Date = Date()) -> TaskPhase {
+        // 依頼主が止めた（最後の依頼の後に za-stopped）。pid がまだ消えていなくても止めたことにする
+        if let ss = t.lastStoppedSeq, ss > (t.lastRequestSeq ?? 0) { return .stopped(at: t.lastStoppedAt) }
         guard let rq = t.lastRequestSeq else {
             if pidAlive { return .working(since: created) }
             if let c = created, now.timeIntervalSince(c) < startGrace { return .working(since: c) }
@@ -108,7 +113,7 @@ public enum TaskRules {
     public static func isVisible(_ p: TaskPhase, now: Date, window: TimeInterval = recentWindow) -> Bool {
         switch p {
         case .working: return true
-        case .finished(let at), .interrupted(let at):
+        case .finished(let at), .interrupted(let at), .stopped(let at):
             guard let at else { return false }
             return now.timeIntervalSince(at) <= window
         }
@@ -122,6 +127,7 @@ public enum TaskRules {
             return Badge(text: header ? "作業中 \(m)分" : "\(m)分", kind: .run)
         case .finished: return Badge(text: "済み", kind: .done)
         case .interrupted: return Badge(text: "中断", kind: .stop)
+        case .stopped: return Badge(text: "止めた", kind: .stop)
         }
     }
 

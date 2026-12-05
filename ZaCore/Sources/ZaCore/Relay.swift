@@ -144,6 +144,9 @@ public enum RelayMirror {
                 out.append(RelayItem(k: "sep", text: s))
             case .restart(let at):
                 out.append(RelayItem(k: "restart", at: stamp(at)))
+            case .stopped:
+                // iPhone 側に新しい種類を足さないよう、区切りの行として写す
+                out.append(RelayItem(k: "sep", text: "あなたが止めました"))
             case .request(let text, let at, let injected, let phone):
                 let (body, atts) = MessageAttachments.split(text ?? "（依頼の本文は記録されていません）")
                 out.append(RelayItem(k: "me", text: clip(body), at: stamp(at), phone: phone ? true : nil,

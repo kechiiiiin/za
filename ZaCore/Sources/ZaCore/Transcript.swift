@@ -19,6 +19,8 @@ public enum ConvItem: Equatable {
     /// タスクの作業者からの知らせ（za-request／za-inject の from が "task"）。利用者の依頼とは分けて出す。
     /// injected: 走っている最中に受け箱から差し込んだもの
     case taskNotice(number: Int?, text: String, at: Date?, injected: Bool = false)
+    /// 依頼主が座の「止める」で止めた（runner が書く za-stopped）
+    case stopped(at: Date?)
 }
 
 /// 最上位（parent_tool_use_id が null）の、Agent / Task 以外の tool_use 1件
@@ -71,6 +73,9 @@ public struct Transcript {
     public private(set) var lastExitSeq: Int?
     /// 最後の za-exit の時刻
     public private(set) var lastExitAt: Date?
+    /// 最後の za-stopped（依頼主が止めた）の位置と時刻
+    public private(set) var lastStoppedSeq: Int?
+    public private(set) var lastStoppedAt: Date?
     public private(set) var sessionID: String?
     /// result ごとの（時刻, API 換算の目安）
     public private(set) var costs: [(at: Date?, usd: Double)] = []
@@ -166,6 +171,15 @@ public struct Transcript {
         case "za-restart":
             let at = (obj["at"] as? String).flatMap(ZaTime.parse) ?? lastTime
             items.append(.restart(at: at))
+        case "za-stopped":
+            let at = (obj["at"] as? String).flatMap(ZaTime.parse) ?? lastTime
+            if let at { lastTime = at }
+            lastStoppedSeq = seq
+            lastStoppedAt = at
+            isStreaming = false
+            streamIndex = nil
+            streamBuffer = ""
+            items.append(.stopped(at: at))
         case "za-exit":
             let at = (obj["at"] as? String).flatMap(ZaTime.parse) ?? lastTime
             if let at { lastTime = at }

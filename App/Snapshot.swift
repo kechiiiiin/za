@@ -86,6 +86,16 @@ final class SnapRunner {
             // タスクを開いた画面: 指示役：… の吹き出し・直接の依頼・作業者の道具の行・入力欄の文言
             s.model.selection = .task("kakera-cho-t3")
         },
+        Scene(name: "task-stop-confirm") { s in
+            // 作業中のタスクの見出しの「■ 止める」を押した後の確かめ
+            s.model.selection = .task("kakera-cho-t3")
+            s.model.confirmStopTask("kakera-cho-t3")
+        },
+        Scene(name: "task-stopped") { s in
+            // 止めたタスク: バッジ「止めた」・会話の末尾に「── あなたが止めました ──」・見出しに「止める」は出ない
+            s.model.confirm = nil
+            s.model.selection = .task("kakera-cho-t4")
+        },
         Scene(name: "working") { s in
             // 指示役は返事を締めた（result の後）が、runner は生きていて作業者が DaVinci を動かしている:
             // 左の一覧は「動いている」・会話の末尾に「作業者が動いています · 最後の動き 1分前 · DaVinci を操作」

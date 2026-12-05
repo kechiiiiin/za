@@ -202,6 +202,90 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(objs.filter { $0["type"] as? String == "za-request" }.count, 2)
     }
 
+    /// 座の「止める」: runner の pid に SIGTERM を送ると、claude（擬似）とその子をグループごと止め、
+    /// jsonl に za-stopped → za-exit を書き、受け箱の残りで --resume し直さずに終わって pid ファイルを消す。
+    /// タスクなら za-task finished で「依頼主が途中で止めました」と最後の作業者の文を指示役へ渡す（止まっている指示役 → 起こし依頼）
+    func testSigtermStopsTaskAndNotifiesLeader() throws {
+        let tmp = J.tempDir()
+        let configDir = tmp.appendingPathComponent("config")
+        let state = tmp.appendingPathComponent("state")
+        let work = tmp.appendingPathComponent("work")
+        for d in [configDir, state, work] { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+        try """
+        {"vaultRoot": "\(work.path)", "rulesDir": "\(tmp.path)", "stateDir": "\(state.path)", "claudePath": "/usr/bin/false"}
+        """.write(to: configDir.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        try """
+        [{"id": "demo", "name": "擬似", "workdir": "\(work.path)", "rules": []}]
+        """.write(to: configDir.appendingPathComponent("tanto.json"), atomically: true, encoding: .utf8)
+        let store = TaskStore(dir: configDir.appendingPathComponent("tasks"))
+        let task = try store.create(tanto: "demo", title: "長い作業")
+        XCTAssertEqual(task.key, "demo-t1")
+
+        let pids = tmp.appendingPathComponent("pids.txt")
+        let config = ZaConfig(vaultRoot: tmp.path, rulesDir: tmp.path, stateDir: state.path,
+                              claudePath: repo.appendingPathComponent("scripts/fake-claude.sh").path)
+        var job = RunnerLauncher.Job(runner: repo.appendingPathComponent("scripts/runner.sh").path, key: task.key,
+                                     workdir: work.path, rules: [], request: "長い作業をして", config: config)
+        job.newSession = true
+        job.model = "sonnet"
+        setenv("ZA_CONFIG_DIR", configDir.path, 1)
+        setenv("FAKE_CLAUDE_DELAY", "4", 1)     // 1歩が長い（止める前に終わらない）
+        setenv("FAKE_PID_FILE", pids.path, 1)
+        unsetenv("FAKE_SLEEP")
+        defer { unsetenv("ZA_CONFIG_DIR"); unsetenv("FAKE_PID_FILE"); unsetenv("FAKE_CLAUDE_DELAY") }
+        try RunnerLauncher.launch(job)
+
+        let log = state.appendingPathComponent("demo-t1.jsonl")
+        // 最初の文（「引き継ぎを読みましたわ…」）が出て、偽 claude が子を起こすまで待つ
+        XCTAssertTrue(wait(15) {
+            ((try? String(contentsOf: log, encoding: .utf8)) ?? "").contains("引き継ぎを読みましたわ")
+                && FileManager.default.fileExists(atPath: pids.path)
+        }, "擬似の claude が動き出さない")
+        let pidText = try String(contentsOf: pids, encoding: .utf8).split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
+        XCTAssertEqual(pidText.count, 2)
+        let runnerPid = try XCTUnwrap(PidFile.pid(stateDir: state, key: "demo-t1"))
+        // 受け箱にも1件置いておく（止めた後に --resume で回し直さないことを見る）
+        try Inbox(stateDir: state).add("demo-t1", text: "止める直前に送った依頼")
+
+        let stopAt = Date()
+        XCTAssertEqual(kill(runnerPid, SIGTERM), 0)
+
+        XCTAssertTrue(wait(12) { !FileManager.default.fileExists(atPath: state.appendingPathComponent("demo-t1.pid").path) },
+                      "止めた後 runner が pid ファイルを消して終わらない")
+        XCTAssertLessThan(Date().timeIntervalSince(stopAt), 9, "すぐ止まる（擬似の claude の残りの歩みを待たない）")
+        for p in pidText {
+            XCTAssertTrue(wait(3) { kill(p, 0) != 0 }, "claude（擬似）とその子 \(p) が残っている")
+        }
+
+        let objs = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").compactMap {
+            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+        }
+        let types = objs.compactMap { $0["type"] as? String }
+        XCTAssertEqual(Array(types.suffix(2)), ["za-stopped", "za-exit"])
+        let stopped = try XCTUnwrap(objs.first { $0["type"] as? String == "za-stopped" })
+        XCTAssertEqual(stopped["key"] as? String, "demo-t1")
+        XCTAssertEqual(stopped["by"] as? String, "user")
+        XCTAssertNotNil((stopped["at"] as? String).flatMap(ZaTime.parse))
+        XCTAssertEqual(objs.last?["code"] as? Int, 143)
+        XCTAssertFalse(types.contains("result"), "最後まで走らない")
+        XCTAssertEqual(types.filter { $0 == "za-request" }.count, 1, "受け箱の残りで回し直さない")
+        XCTAssertTrue(Inbox(stateDir: state).pendingFiles("demo-t1").isEmpty, "受け箱の残りは除ける（座が起こし直さない）")
+
+        let t = Transcript.parse((try? String(contentsOf: log, encoding: .utf8)) ?? "")
+        XCTAssertEqual(TaskRules.phase(of: t, pidAlive: false, created: task.created).code, "stopped")
+        XCTAssertTrue(t.items.contains { if case .stopped = $0 { return true } else { return false } })
+
+        // 指示役（demo）は走っていない → 座への起こし依頼（from: task）に「止めました」と最後の作業者の文
+        let launches = LaunchRequestStore(dir: configDir.appendingPathComponent("launch"))
+        XCTAssertTrue(wait(5) { !launches.pending().isEmpty }, "指示役への知らせが無い")
+        let r = try XCTUnwrap(launches.pending().first?.request)
+        XCTAssertEqual(r.key, "demo")
+        XCTAssertEqual(r.from, "task")
+        XCTAssertEqual(r.task, 1)
+        XCTAssertTrue(r.request.hasPrefix("タスク #1（長い作業）は依頼主が途中で止めました。"), r.request)
+        XCTAssertTrue(r.request.contains("引き継ぎを読みましたわ"), "最後の作業者の文を添える: \(r.request)")
+    }
+
     /// config.chrome が true のときだけ claude に渡る引数に --chrome が入る
     func testChromeFlagReachesClaudeOnlyWhenConfigured() throws {
         try assertChromeArg(chrome: true, expectPresent: true)

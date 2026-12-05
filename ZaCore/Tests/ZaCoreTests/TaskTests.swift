@@ -153,6 +153,31 @@ final class TaskTests: XCTestCase {
         XCTAssertTrue(TaskRules.phase(of: again, pidAlive: true, created: created, now: now).isWorking)
     }
 
+    /// 依頼主が止めた（za-stopped）: 中断相当の「止めた」・バッジ kind .stop・会話に区切り行。pid が残っていても止めたことにする。
+    /// 止めた後に直接もう一度頼めば、作業中に戻る
+    func testStoppedByUser() {
+        let created = J.t("2026-12-05T02:00:00Z")
+        let stoppedLine = J.json(["type": "za-stopped", "key": "demo-t1", "at": "2026-12-05T02:06:00Z", "by": "user"])
+        let lines = [J.req("2026-12-05T02:00:01Z", "頼みます"), J.initLine(), J.text("2026-12-05T02:01:00Z", "読みました"),
+                     stoppedLine, J.exit("2026-12-05T02:06:00Z", code: 143)]
+        let t = J.parse(lines)
+        XCTAssertEqual(t.lastStoppedAt, J.t("2026-12-05T02:06:00Z"))
+        XCTAssertEqual(t.items.last, .stopped(at: J.t("2026-12-05T02:06:00Z")))
+        let p = TaskRules.phase(of: t, pidAlive: false, created: created, now: now)
+        XCTAssertEqual(p, .stopped(at: J.t("2026-12-05T02:06:00Z")))
+        XCTAssertEqual(p.code, "stopped")
+        XCTAssertFalse(p.isWorking)
+        XCTAssertEqual(TaskRules.phase(of: J.parse(Array(lines.prefix(4))), pidAlive: true, created: created, now: now).code,
+                       "stopped", "za-stopped の後は pid が消える前でも止めた")
+        XCTAssertEqual(TaskRules.badge(p, now: now), Badge(text: "止めた", kind: .stop))
+        XCTAssertEqual(TaskRules.badge(p, now: now, header: true), Badge(text: "止めた", kind: .stop))
+        XCTAssertTrue(TaskRules.isVisible(p, now: J.t("2026-12-05T02:30:00Z")))
+        XCTAssertFalse(TaskRules.isVisible(p, now: J.t("2026-12-05T02:40:00Z")))
+
+        let again = J.parse(lines + [J.req("2026-12-05T02:10:00Z", "やっぱり続けて")])
+        XCTAssertTrue(TaskRules.phase(of: again, pidAlive: true, created: created, now: now).isWorking)
+    }
+
     // MARK: 左の一覧に出すタスク・バッジ・群
 
     func testVisibilityBadgeAndGroup() {

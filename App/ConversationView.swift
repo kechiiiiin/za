@@ -55,6 +55,10 @@ struct ConversationView: View {
             Text("作業者（\(parentName)のタスク）").font(Theme.font(11)).foregroundStyle(Theme.gray).lineLimit(1).fixedSize()
             TextLink(title: "← 指示役の会話へ", size: 11) { model.selection = .tanto(r.parent) }
             Spacer(minLength: 4)
+            if model.canStopTask(r.key) {
+                SmallButton(title: "■ 止める") { model.confirmStopTask(r.key) }
+                    .help("作業者をいま止めます（確かめてから）")
+            }
             SmallButton(title: memo.shown ? "メモをしまう ▸" : "◂ メモを出す") { memo.toggleShown() }
         }
         .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
@@ -329,6 +333,9 @@ struct ConversationView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 4)
                 }
             }
+        case .stopped:
+            Text("── あなたが止めました ──").font(Theme.font(10.5, .semibold)).foregroundStyle(Theme.badgeColors(.stop).fg)
+                .frame(maxWidth: .infinity).padding(.vertical, 4)
         case .taskNotice(let number, let text, _, let injected):
             taskNoticeView(number: number, text: text, injected: injected, width: width)
         case .assistant(let text, _):

@@ -12,6 +12,8 @@
       指示役が走っていれば受け箱（<stateDir>/<担当>.inbox/・名前に -task<番号>- を入れる）へ、
       走っていなければ指示役を --resume で起こす依頼を書く（送り手 from: task つき）。
       受け箱に置いたのに指示役が拾わないまま止まったら、見張りが取り戻して起こし依頼を書く。
+      依頼主が座から止めた（jsonl の最後の依頼の後に za-stopped がある）ときは
+      「タスク #n（<title>）は依頼主が途中で止めました。…」に、最後に分かっている作業者の文を添えて渡す。
 
 runner を起こすのはいつも座（アプリ・sandbox の外）。za-task は指示役の Bash（Claude Code の sandbox の中）から
 呼ばれるので、ここで runner を起こすと claude まで sandbox を引き継いで API に繋がらない。そのため
@@ -210,8 +212,47 @@ def last_result(events):
     return text
 
 
+def stopped_by_user(events):
+    """最後の依頼（za-request）の後に za-stopped がある（依頼主が座から止めた）"""
+    last_req = -1
+    for i, e in enumerate(events):
+        if e.get("type") in ("za-request", "leader-request"):
+            last_req = i
+    return any(e.get("type") == "za-stopped" for e in events[last_req + 1:])
+
+
+def last_assistant_text(events, limit=1500):
+    """最後に分かっている作業者の文（最上位の assistant の text）。長ければ頭を切る。
+    書いている途中で止めた（完成版の assistant が来る前の text_delta だけがある）ときは、その断片をつないだもの"""
+    def clip(t):
+        t = t.strip()
+        return t if len(t) <= limit else "…" + t[-limit:]
+    partial = []
+    for e in reversed(events):
+        t = e.get("type")
+        if t == "stream_event" and e.get("parent_tool_use_id") is None:
+            delta = (e.get("event") or {}).get("delta") or {}
+            if delta.get("type") == "text_delta":
+                partial.append(delta.get("text") or "")
+            continue
+        if t != "assistant" or e.get("parent_tool_use_id") is not None:
+            continue
+        content = (e.get("message") or {}).get("content") or []
+        texts = [c.get("text", "") for c in content
+                 if isinstance(c, dict) and c.get("type") == "text" and (c.get("text") or "").strip()]
+        if partial and "".join(reversed(partial)).strip():
+            return clip("".join(reversed(partial)))
+        if texts:
+            return clip(texts[-1])
+    if partial and "".join(reversed(partial)).strip():
+        return clip("".join(reversed(partial)))
+    return None
+
+
 def task_state(state, key):
     events = read_jsonl(os.path.join(state, f"{key}.jsonl"))
+    if stopped_by_user(events):
+        return "止めた"
     if last_result(events) is not None and any(e.get("type") == "za-request" for e in events):
         return "済み"
     if pid_alive(state, key):
@@ -299,6 +340,11 @@ def watch_inbox(cfg, parent, path, task_number, limit=12 * 3600):
 def report_text(task, events, code):
     title = task.get("title", "")
     n = task.get("number")
+    if stopped_by_user(events):
+        last = last_assistant_text(events)
+        return (f"タスク #{n}（{title}）は依頼主が途中で止めました。"
+                "失敗ではないので作り直さず、続けるかは依頼主に確かめてください。\n"
+                + (f"最後の作業者の文:\n{last}" if last else "（作業者の文はまだありません）"))
     r = last_result(events)
     if r is None or not any(e.get("type") == "za-request" for e in events):
         return f"タスク #{n}（{title}）が止まりました（終了コード {code}・報告はありません）。"

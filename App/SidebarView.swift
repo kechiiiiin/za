@@ -94,6 +94,9 @@ struct SidebarView: View {
             .padding(.leading, 22).padding(.trailing, 8).padding(.vertical, 4)
             .hoverRow(selected: selected, radius: 6)
         }.buttonStyle(.plain)
+        .contextMenu {
+            if p.isWorking { Button("止める…") { model.confirmStopTask(r.key) } }
+        }
     }
 
     @ViewBuilder

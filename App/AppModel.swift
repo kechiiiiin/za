@@ -565,6 +565,43 @@ final class AppModel: ObservableObject {
         reloadTasks()
     }
 
+    // MARK: - タスクを止める
+
+    /// 止められるか（作業中のタスクだけ）
+    func canStopTask(_ key: String) -> Bool {
+        guard let r = taskRecord(key) else { return false }
+        return taskPhase(r).isWorking
+    }
+
+    /// 見出しの「止める」・左の一覧の右クリック「止める」の確かめ
+    func confirmStopTask(_ key: String) {
+        guard let r = taskRecord(key), canStopTask(key) else { return }
+        confirm = ConfirmRequest(
+            title: "タスクを止める",
+            message: "タスク #\(r.number)（\(r.title)）を止めますか。作業は途中で終わります",
+            okTitle: "止める") { [weak self] in self?.stopTask(key) }
+    }
+
+    /// runner の pid に SIGTERM を送る。runner が claude をグループごと止め、jsonl に za-stopped を書き、
+    /// 指示役へ知らせる（za-task finished）。受け箱の残りは runner が除ける
+    func stopTask(_ key: String) {
+        guard taskRecord(key) != nil else { return }
+        guard let pid = PidFile.pid(stateDir: config.stateURL, key: key), pid > 1,
+              PidFile.processAlive(pid) else {
+            notice = "作業者がまだ起きていないか、もう終わっています。少し待ってからもう一度どうぞ"
+            return
+        }
+        if kill(pid, SIGTERM) != 0 {
+            notice = "止められませんでした（\(String(cString: strerror(errno)))）"
+            return
+        }
+        pendingRequest[key] = nil
+        pendingViaInbox[key] = nil
+        pendingTurn[key] = nil
+        pendingInjectedBaseline[key] = nil
+        revision += 1
+    }
+
     // MARK: - 依頼
 
     func send() {

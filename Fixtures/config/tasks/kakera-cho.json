@@ -1,8 +1,9 @@
 {
-  "next": 4,
+  "next": 5,
   "tasks": [
     {"number": 1, "title": "予定をカレンダー名で絞る", "key": "kakera-cho-t1", "created": "2026-12-03T12:41:00Z", "parent": "kakera-cho"},
     {"number": 2, "title": "出すカレンダーを名前順に", "key": "kakera-cho-t2", "created": "2026-12-05T01:48:00Z", "parent": "kakera-cho"},
-    {"number": 3, "title": "写真の読み込み中に枠を出す", "key": "kakera-cho-t3", "created": "2026-12-05T02:04:41Z", "parent": "kakera-cho"}
+    {"number": 3, "title": "写真の読み込み中に枠を出す", "key": "kakera-cho-t3", "created": "2026-12-05T02:04:41Z", "parent": "kakera-cho"},
+    {"number": 4, "title": "一覧をドラッグで並べ替える", "key": "kakera-cho-t4", "created": "2026-12-05T01:19:50Z", "parent": "kakera-cho"}
   ]
 }

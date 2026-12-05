@@ -13,7 +13,13 @@
 # --input-format stream-json が渡されたら（runner はいつもこれ）、依頼を標準入力の user 行
 # （{"type":"user","message":{"role":"user","content":…}}）で1行ずつ読み、1行ごとに1ターン回して result を出す。
 # 標準入力が閉じたら終わる（exit 0）。渡されなければ最後の引数を依頼として1ターンだけ回す
+# FAKE_PID_FILE が立っていたら、子（sleep）を1つ裏で起こし、「自分の pid 子の pid」を1行で書き出す
+# （runner の止める処理が claude の子までグループごと止めるかのテスト用）
 [ -n "${FAKE_CLAUDE_ARGS_FILE:-}" ] && printf '%s\n' "$@" > "${FAKE_CLAUDE_ARGS_FILE}"
+if [ -n "${FAKE_PID_FILE:-}" ]; then
+  sleep 120 </dev/null >/dev/null 2>&1 &
+  echo "$$ $!" > "${FAKE_PID_FILE}"
+fi
 sid=""; prev=""; req=""; partial=0; settings=""; stream_in=0
 for a in "$@"; do
   case "${prev}" in

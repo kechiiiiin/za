@@ -28,6 +28,10 @@
 # claude が終わった後にまだ受け箱が残っていたら（閉じた後に届いた分など）、それをまとめて新しい依頼として
 # --resume で回し直す（同じ世話役で）。pid ファイルはその間ずっと持つ。
 #
+# 止める: 座が runner の pid に SIGTERM を送ると、claude とその子（claude は自分のプロセスグループで起こすので
+# グループごと）を止め、jsonl に {"type":"za-stopped","key":…,"at":…,"by":"user"} を足し、受け箱の残りは
+# <キー>.inbox/stopped/ へ除けて（--resume で回し直さない）、za-exit を書いて終わる（pid ファイルは trap で消える）。
+#
 # タスク（キーが <担当>-t<番号>・za-task が作る）は、終わったら za-task finished で報告を指示役の会話に渡す。
 # runner を起こすのはいつも座（sandbox の外）。za-task は起こし依頼のファイルを書くだけ。
 
@@ -36,7 +40,7 @@
 # 環境: ZA_REQ（最初の依頼）・ZA_LOG・ZA_ERRLOG・ZA_HOOK（inbox-hook.sh）・ZA_INBOX・ZA_STATE_DIR・ZA_KEY・ZA_SID
 # shellcheck disable=SC2016
 SUPERVISOR='
-import json, os, queue, subprocess, sys, threading, time
+import json, os, queue, signal, subprocess, sys, threading, time
 
 POLL = 0.5          # 手が空いている間に受け箱を見る間隔
 QUIET = 3          # stdin を閉じるまでに静かであってほしい秒数
@@ -47,11 +51,39 @@ inbox = os.environ["ZA_INBOX"]
 hook = os.environ["ZA_HOOK"]
 
 errlog = open(os.environ["ZA_ERRLOG"], "ab")
+
+# 止める（runner から SIGTERM）: claude を自分のプロセスグループで起こしてあるので、グループごと止める
+# （Bash の道具・作業者など claude の子も一緒に）。5秒で終わらなければ SIGKILL
+proc = None
+stopping = None     # 止め始めた時刻
+def kill_group(sig):
+    if proc is None:
+        return
+    try:
+        os.killpg(proc.pid, sig)
+    except OSError:
+        pass
+def on_term(signum, frame):
+    global stopping
+    if stopping is not None:
+        return
+    stopping = time.monotonic()
+    kill_group(signal.SIGTERM)
+    def hard():
+        time.sleep(5)
+        kill_group(signal.SIGKILL)
+    threading.Thread(target=hard, daemon=True).start()
+signal.signal(signal.SIGTERM, on_term)
+
 try:
-    proc = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errlog)
+    proc = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errlog,
+                            start_new_session=True)
 except OSError as e:
     errlog.write(("claude を起こせません: %s\n" % e).encode()); errlog.flush()
     sys.exit(127)
+if stopping is not None:   # 起こす前に止められた
+    stopping = None
+    on_term(signal.SIGTERM, None)
 
 lines = queue.Queue()
 def reader():
@@ -110,6 +142,8 @@ while True:
         raw = b""
     if raw is None:
         break
+    if stopping is not None and time.monotonic() - stopping > 7:
+        break   # claude の外へ逃げた子が stdout を握ったままでも、いつまでも待たない
     s = raw.decode("utf-8", "replace").rstrip("\n") if raw else ""
     if s:
         try:
@@ -142,6 +176,10 @@ while True:
                     keep(s)
             else:
                 keep(s)
+    if stopping is not None:
+        if stdin_open:
+            close_stdin()
+        continue
     if not stdin_open:
         continue
     now = time.monotonic()
@@ -167,7 +205,14 @@ while True:
 
 if stdin_open:
     close_stdin()
-rc = proc.wait()
+try:
+    rc = proc.wait(timeout=8 if stopping is not None else None)
+except subprocess.TimeoutExpired:
+    kill_group(signal.SIGKILL)
+    rc = proc.wait()
+if stopping is not None:
+    kill_group(signal.SIGKILL)   # グループに残った子（claude が先に終わった後の道具など）も
+    sys.exit(143)
 sys.exit(128 - rc if rc < 0 else rc)
 '
 
@@ -200,6 +245,9 @@ main() {
   fi
   echo "$$" > "${pidfile}"
   trap 'rm -f "${ZA_PIDFILE}"' EXIT
+  # 止める（座から SIGTERM）: 世話役に伝えて claude をグループごと止めさせ、起こし直しのループに入らない
+  ZA_STOPPED=0; ZA_SUP=""
+  trap 'ZA_STOPPED=1; [ -n "${ZA_SUP}" ] && kill -TERM "${ZA_SUP}" 2>/dev/null' TERM
 
   local how=() sid
   if [ "${ZA_NEW:-0}" = 1 ] || [ -e "${newflag}" ] || [ ! -s "${sidfile}" ]; then
@@ -227,7 +275,7 @@ print(json.dumps({"hooks": {
   export PATH="${hookdir}:${PATH}"
 
   local code=0 logged=0
-  while :; do
+  while [ "${ZA_STOPPED}" = 0 ]; do
     # 依頼の行（受け箱の残りから回すときは inbox-hook.sh --drain が書き済み）
     if [ "${logged}" = 0 ]; then
       ZA_KEY="${key}" ZA_SID="${sid}" ZA_REQ="${req}" ZA_AT="$(date -u +%FT%TZ)" \
@@ -258,10 +306,17 @@ print(json.dumps(o, ensure_ascii=False))' >> "${log}"
     code=0
     cd "${workdir}" || code=97
     if [ "${code}" = 0 ]; then
+      # 裏で起こして wait する（前で走らせると、終わるまで SIGTERM の trap が動かない）
       ZA_SID="${sid}" ZA_REQ="${req}" ZA_LOG="${log}" ZA_ERRLOG="${state}/${key}.err.log" ZA_HOOK="${hook}" \
-        ZA_INBOX="${inboxdir}" python3 -u -c "${SUPERVISOR}" "${ZA_CLAUDE:-claude}" "${args[@]}"
-      code=$?
+        ZA_INBOX="${inboxdir}" python3 -u -c "${SUPERVISOR}" "${ZA_CLAUDE:-claude}" "${args[@]}" &
+      ZA_SUP=$!
+      [ "${ZA_STOPPED}" = 1 ] && kill -TERM "${ZA_SUP}" 2>/dev/null
+      wait "${ZA_SUP}"; code=$?
+      # trap で wait が途中で戻ったら、世話役が本当に終わるまで待ち直す
+      while kill -0 "${ZA_SUP}" 2>/dev/null; do wait "${ZA_SUP}"; code=$?; done
+      ZA_SUP=""
     fi
+    [ "${ZA_STOPPED}" = 1 ] && break
 
     # claude が終わった後、受け箱に残りがあれば（stdin を閉じた後に届いた分など・取りこぼしの保険）まとめて
     # 新しい依頼にして --resume で回す（同じ世話役で）。
@@ -278,6 +333,16 @@ print(json.dumps(o, ensure_ascii=False))' >> "${log}"
     how=(--resume "${sid}")
   done
 
+  if [ "${ZA_STOPPED}" = 1 ]; then
+    code=143
+    printf '{"type":"za-stopped","key":"%s","at":"%s","by":"user"}\n' "${key}" "$(date -u +%FT%TZ)" >> "${log}"
+    # 受け箱の残りは渡さない（座が起こし直さないよう除けておく・消さない）
+    if [ -d "${inboxdir}" ]; then
+      find "${inboxdir}" -maxdepth 1 -type f -name '*.txt' ! -name '.*' 2>/dev/null | while IFS= read -r f; do
+        mkdir -p "${inboxdir}/stopped" && mv "${f}" "${inboxdir}/stopped/" 2>/dev/null
+      done
+    fi
+  fi
   printf '{"type":"za-exit","key":"%s","at":"%s","code":%d}\n' "${key}" "$(date -u +%FT%TZ)" "${code}" >> "${log}"
 
   # タスク（<担当>-t<番号>）なら、終わりの報告を指示役の会話に渡す。za-task finished は runner を直接起こさず、

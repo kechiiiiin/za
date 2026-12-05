@@ -183,6 +183,17 @@ S["kakera-cho-t3"] = [
     tool_result("2026-12-05T02:09:30Z", "tk3b", "ok"),
     tool_use("2026-12-05T02:10:00Z", "tk3c", "Bash", {"description": "make unit", "command": "make unit"}),
 ]
+# #4 は依頼主が座の「止める」で止めた（za-stopped）。止めたのは 40分前なので、選んだときだけ一覧に出る
+S["kakera-cho-t4"] = [
+    req("2026-12-05T01:20:00Z", "一覧の並び替えをドラッグでできるようにする。\n受け入れ条件: make unit・make snap の PNG。AGENTS.md を読み、日本語で報告"),
+    init(), text("2026-12-05T01:20:30Z", "AGENTS.md を読みましたわ。一覧の並びを持っている所を探しています。"),
+    tool_use("2026-12-05T01:21:00Z", "tk4a", "Grep", {"pattern": "onMove"}),
+    tool_result("2026-12-05T01:21:10Z", "tk4a", "ios/App/ListScreen.swift"),
+    text("2026-12-05T01:28:00Z", "ListScreen に onMove を足すところですわ。並びの保存先を決めています。"),
+    tool_use("2026-12-05T01:31:00Z", "tk4b", "Edit", {"file_path": "ios/App/ListScreen.swift"}),
+    {"type": "za-stopped", "key": "kakera-cho-t4", "at": "2026-12-05T01:32:00Z", "by": "user"},
+    {"type": "za-exit", "key": "kakera-cho-t4", "at": "2026-12-05T01:32:00Z", "code": 143},
+]
 # 指示役の会話にも、タスク #2 の報告（座が指示役を起こした・from: task）と、
 # za-task を呼んだ Bash の行と「タスクにしましたわ」を足す
 S["kakera-cho"] = S["kakera-cho"] + [

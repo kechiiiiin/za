@@ -27,6 +27,7 @@ macOS アプリ。仕事ごとの「担当」（Claude Code の会話）とヘ�
 - 作業中の行（`WorkingLine`）: pid が生きていて result の後（または作業者の中が指示役より後に動いている）とき、会話の末尾に「作業者が動いています · 最後の動き n分前 · 直近の道具」。10分動きが無ければ「（止まっているかも）」。「考えています」とは重ねない。中継へは末尾の `k: "working"`（text＝道具・at＝最後の動き）
 - 作業者の行 = 最上位の assistant の tool_use（Agent / Task）。終わり = 対応する tool_result（裏で走るものは task_updated）
 - **タスク**: キー `<担当>-t<番号>`・一覧は `~/.config/za/tasks/<担当>.json`（za-task が書き、座は読むだけ）・作業者は sonnet・workdir は担当と同じ。状態は jsonl と pid だけ（作業中／済み＝最後の依頼の後に result／中断）。左の一覧に出すのは動いているもの＋済んで30分以内。終わりの報告は runner（座が閉じていても）が `za-task finished` で指示役へ渡す。指示役の会話には作業者の行（Agent / Task）を出さない
+- **タスクを止める**: 作業中のタスクだけ、会話の見出しの「■ 止める」と左の一覧の右クリック「止める…」（確かめてから）。座は runner の pid に SIGTERM。runner は claude を自分のプロセスグループで起こしてあるのでグループごと止め、jsonl に `{"type":"za-stopped","key","at","by":"user"}` → za-exit（code 143）、受け箱の残りは `<キー>.inbox/stopped/` へ除けて --resume し直さない。タスクなら `za-task finished` が「タスク #n（題）は依頼主が途中で止めました。…」と最後の作業者の文を指示役へ。状態は `TaskPhase.stopped`（バッジ「止めた」）・会話に「── あなたが止めました ──」
 - **フォルダ（1段）**: 左の一覧はフォルダごと（`folders.json` の順・空のフォルダも）→ フォルダの外。中は tanto.json の順。状態は各担当のバッジだけで出す（確認待ち／動いているの群分けはやめた）。担当のフォルダは tanto.json の `"folder"`、並び順と空のフォルダは `~/.config/za/folders.json`（`{"folders": [...]}`）。たたんだフォルダは UserDefaults（`collapsedFolders`）で、見出しに確認待ち・動いているの数。tanto.json は JSON のまま書き換え、知らない項目を落とさない（`ZaCore/…/Folders.swift`）
 - **担当を外す**: 右クリック →「担当を外す…」で tanto.json から消すだけ（jsonl・pid・タスク・引き継ぎページは残す）。走っている（pid・起こしたばかり・動いているタスク）担当は外さない
 - メモ帳は `_memo`・`.git`・`.obsidian`・`.raw`・`.claude`・`.trash`（と `.` で始まるもの全般）を一覧・検索・⌘O に出さず、読みも書きもしない
@@ -48,7 +49,7 @@ macOS アプリ。仕事ごとの「担当」（Claude Code の会話）とヘ�
 
 1. `make build`（xcodegen → xcodebuild）
 2. `make unit`（ZaCore のテスト。十数秒）
-3. `make snap` → `build/snap/*.png` を**自分で開いて**、配置・日本語・はみ出しを確かめる（overall・hestia・workers-parallel・waiting・memo-hidden・palette・running・inbox-pending・tasks-sidebar・task-notice・task-open・working・folders・remove-confirm・flash）
+3. `make snap` → `build/snap/*.png` を**自分で開いて**、配置・日本語・はみ出しを確かめる（overall・hestia・workers-parallel・waiting・memo-hidden・palette・running・inbox-pending・tasks-sidebar・task-notice・task-open・task-stop-confirm・task-stopped・working・folders・remove-confirm・flash）
 4. runner や状態の決まり・za-task を触ったら `make e2e`（送る→座を終了→起こし直す→result で done／タスクの作成→報告）
 5. 入れ替えは `make install`（`~/Applications/za.app`）
 
