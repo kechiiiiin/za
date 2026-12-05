@@ -54,7 +54,8 @@ print(json.dumps({"type": "za-request", "key": os.environ["ZA_KEY"], "sid": os.e
   if [ "${#rules[@]}" -gt 0 ]; then
     args+=(--append-system-prompt "$(cat "${rules[@]}")")
   fi
-  args+=(--output-format stream-json --verbose --include-partial-messages "${req}")
+  # 依頼は -- の後ろに置く（「--task …」のように -- で始まる依頼をオプションと読ませない）
+  args+=(--output-format stream-json --verbose --include-partial-messages -- "${req}")
 
   local code=0
   cd "${workdir}" || code=97
