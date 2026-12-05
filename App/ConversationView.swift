@@ -76,7 +76,9 @@ struct ConversationView: View {
         let toolRows = Dictionary(uniqueKeysWithValues: ToolRow.rows(t, now: model.now, pidAlive: alive).map { ($0.id, $0) })
         let rows = Self.displayRows(t.items, transcript: t)
         let pending = model.pendingRequest[key]
-        let showThinking = st.isRunning && !t.isStreaming && !toolRows.values.contains { $0.phase == .working }
+        let showThinking = st.isRunning && !t.isStreaming
+            && !toolRows.values.contains { $0.phase == .working }
+            && !workers.values.contains { $0.phase == .working }
         return GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
@@ -115,9 +117,12 @@ struct ConversationView: View {
     private func thinkingRow(_ t: Transcript) -> some View {
         let since = Self.lastEventTime(t) ?? model.now
         let seconds = max(0, model.now.timeIntervalSince(since))
-        return Text("考えています… \(Self.clock(seconds))")
-            .font(Theme.font(11)).foregroundStyle(Color(hex: 0xbbbbbb))
-            .frame(maxWidth: .infinity, alignment: .leading)
+        return HStack(spacing: 5) {
+            Spinner(size: 13, color: Theme.accent)
+            Text("考えています… \(Self.clock(seconds))")
+                .font(Theme.font(11)).foregroundStyle(Color(hex: 0xbbbbbb))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     static func clock(_ seconds: TimeInterval) -> String {
@@ -214,7 +219,7 @@ struct ConversationView: View {
                 Text(row.summary).font(Theme.font(11)).foregroundStyle(Color(hex: 0x999999))
                     .lineLimit(1).truncationMode(.middle)
                 switch row.phase {
-                case .working: Spinner()
+                case .working: Spinner(size: 13, color: Theme.accent)
                 case .finished: Text("✓").font(Theme.font(11)).foregroundStyle(Color(hex: 0xaaaaaa))
                 case .failed: Text("✗").font(Theme.font(11)).foregroundStyle(Theme.waitText)
                 case .interrupted: Text("中断").font(Theme.font(10.5)).foregroundStyle(Color(hex: 0xaaaaaa))
@@ -449,10 +454,12 @@ struct ConversationView: View {
 
 /// 回る ◌（作業中）
 struct Spinner: View {
+    var size: CGFloat = 13
+    var color: Color = Theme.text
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 20)) { ctx in
             let a = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360
-            Text("◌").font(Theme.font(13)).rotationEffect(.degrees(a))
+            Text("◌").font(.system(size: size)).foregroundStyle(color).rotationEffect(.degrees(a))
         }
     }
 }
