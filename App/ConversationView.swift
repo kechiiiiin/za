@@ -185,8 +185,8 @@ struct ConversationView: View {
 
     // MARK: 道具の行のたたみ
 
-    /// 会話の並びを、道具の行はたたみも考えた表示の単位に直す
-    enum DisplayRow { case item(ConvItem); case tool(String); case toolMore([String], key: String); case toolFold([String], key: String) }
+    /// 会話の並びを、道具の行はたたみも考えた表示の単位に直す。連続する道具はいつも1件でもたたむ
+    enum DisplayRow { case item(ConvItem); case toolFold([String], key: String) }
 
     static func displayRows(_ items: [ConvItem], transcript t: Transcript) -> [DisplayRow] {
         var rows: [DisplayRow] = []
@@ -196,22 +196,7 @@ struct ConversationView: View {
             var ids: [String] = []
             var j = i
             while j < items.count, case .tool(let id) = items[j] { ids.append(id); j += 1 }
-            let runTurn = t.tools[firstID]?.turn ?? t.turn
-            let resultAfter = (t.lastResultSeq ?? -1) > (t.lastRequestSeq ?? Int.max)
-            let running = runTurn == t.turn && !resultAfter
-            let key = "g-\(firstID)"
-            if running {
-                if ids.count > 6 {
-                    rows.append(.toolMore(Array(ids.prefix(ids.count - 6)), key: key))
-                    rows += ids.suffix(6).map { .tool($0) }
-                } else {
-                    rows += ids.map { .tool($0) }
-                }
-            } else if ids.count > 3 {
-                rows.append(.toolFold(ids, key: key))
-            } else {
-                rows += ids.map { .tool($0) }
-            }
+            rows.append(.toolFold(ids, key: "g-\(firstID)"))
             i = j
         }
         return rows
@@ -223,21 +208,33 @@ struct ConversationView: View {
         switch row {
         case .item(let item):
             itemView(item, transcript: t, workers: workers, width: width)
-        case .tool(let id):
-            if let r = tools[id] { toolRowView(r, call: t.tools[id]) }
-        case .toolMore(let ids, let key):
-            toolFoldView(ids, key: key, tools: tools, transcript: t, label: "ほか \(ids.count)件")
         case .toolFold(let ids, let key):
-            toolFoldView(ids, key: key, tools: tools, transcript: t, label: "道具 \(ids.count)件")
+            toolFoldView(ids, key: key, tools: tools, transcript: t)
         }
     }
 
-    private func toolFoldView(_ ids: [String], key: String, tools: [String: ToolRow], transcript t: Transcript, label: String) -> some View {
+    /// 連続する道具のまとまり。済み「▸ 道具 N件」（失敗があれば「· ✗ N件」を赤で）／
+    /// 走っている「▸ 道具 N件 · いま: 動詞 要約」＋回る印。押すと開き、1行ずつ全部並ぶ
+    private func toolFoldView(_ ids: [String], key: String, tools: [String: ToolRow], transcript t: Transcript) -> some View {
         let open = model.expandedToolGroups.contains(key)
+        let group = ToolGroup.make(ids.compactMap { tools[$0] })
         return VStack(alignment: .leading, spacing: 4) {
-            TextLink(title: open ? "▾ \(label)" : "▸ \(label)", color: Color(hex: 0x999999), size: 11) {
+            Button {
                 if open { model.expandedToolGroups.remove(key) } else { model.expandedToolGroups.insert(key) }
-            }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(open ? "▾" : "▸").font(Theme.font(11)).foregroundStyle(Color(hex: 0x999999))
+                    Text("道具 \(group.count)件").font(Theme.font(11)).foregroundStyle(Color(hex: 0x999999))
+                    if group.isRunning {
+                        Text("· いま: \(group.currentVerb) \(group.currentSummary)")
+                            .font(Theme.font(11)).foregroundStyle(Color(hex: 0x999999))
+                            .lineLimit(1).truncationMode(.middle)
+                        Spinner(size: 11, color: Theme.accent)
+                    } else if group.failedCount > 0 {
+                        Text("· ✗ \(group.failedCount)件").font(Theme.font(11)).foregroundStyle(Theme.waitText)
+                    }
+                }
+            }.buttonStyle(.plain)
             if open {
                 ForEach(ids, id: \.self) { id in
                     if let r = tools[id] { toolRowView(r, call: t.tools[id]) }

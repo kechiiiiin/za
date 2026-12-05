@@ -83,4 +83,35 @@ final class StateTests: XCTestCase {
         var cal = Calendar(identifier: .gregorian); cal.timeZone = J.tokyo
         XCTAssertEqual(Usage.today([t], now: now, calendar: cal), 1.1, accuracy: 0.001)
     }
+
+    // MARK: ToolGroup（道具のまとまり：いつも1行にたたむ・件数・失敗数・いまの1件）
+
+    private func row(_ id: String, verb: String = "コマンド", summary: String = "make build", phase: ToolRow.Phase) -> ToolRow {
+        ToolRow(id: id, icon: "⚙", verb: verb, summary: summary, phase: phase)
+    }
+
+    func testToolGroupSingleFinishedRow() {
+        let g = ToolGroup.make([row("1", phase: .finished)])
+        XCTAssertEqual(g, ToolGroup(count: 1, failedCount: 0, isRunning: false))
+    }
+
+    func testToolGroupFinishedWithFailure() {
+        let g = ToolGroup.make([row("1", phase: .finished), row("2", phase: .failed), row("3", phase: .finished)])
+        XCTAssertEqual(g.count, 3)
+        XCTAssertEqual(g.failedCount, 1)
+        XCTAssertFalse(g.isRunning)
+    }
+
+    func testToolGroupRunningShowsCurrentOneOnly() {
+        let g = ToolGroup.make([row("1", verb: "読む", summary: "a.swift", phase: .finished),
+                                row("2", verb: "コマンド", summary: "make build", phase: .working)])
+        XCTAssertEqual(g, ToolGroup(count: 2, failedCount: 0, isRunning: true,
+                                   currentVerb: "コマンド", currentSummary: "make build"))
+    }
+
+    func testToolGroupInterruptedIsNotRunning() {
+        let g = ToolGroup.make([row("1", phase: .interrupted)])
+        XCTAssertFalse(g.isRunning)
+        XCTAssertEqual(g.currentVerb, "")
+    }
 }

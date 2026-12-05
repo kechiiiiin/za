@@ -171,6 +171,33 @@ public struct ToolRow: Equatable {
     }
 }
 
+/// 連続する道具をひとまとめにした「道具のまとまり」。いつも1行にたたむための元
+public struct ToolGroup: Equatable {
+    public var count: Int
+    public var failedCount: Int
+    public var isRunning: Bool
+    public var currentVerb: String
+    public var currentSummary: String
+
+    public init(count: Int, failedCount: Int, isRunning: Bool, currentVerb: String = "", currentSummary: String = "") {
+        self.count = count
+        self.failedCount = failedCount
+        self.isRunning = isRunning
+        self.currentVerb = currentVerb
+        self.currentSummary = currentSummary
+    }
+
+    /// rows は同じまとまりに属する道具の行（順番どおり）。走っているのは最後の道具がまだ走っているときだけ
+    public static func make(_ rows: [ToolRow]) -> ToolGroup {
+        let failed = rows.filter { $0.phase == .failed }.count
+        let running = rows.last?.phase == .working
+        let last = rows.last
+        return ToolGroup(count: rows.count, failedCount: failed, isRunning: running,
+                         currentVerb: running ? (last?.verb ?? "") : "",
+                         currentSummary: running ? (last?.summary ?? "") : "")
+    }
+}
+
 public enum Usage {
     /// 今日の result の API 換算の目安を足す
     public static func today(_ transcripts: [Transcript], now: Date, calendar: Calendar = .current) -> Double {
