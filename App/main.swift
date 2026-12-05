@@ -110,6 +110,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model?.ask = AskRequest(label: "新しいページの名前（\(memo.newPageFolder)/ に作ります）", okTitle: "作る") { memo.newPage(name: $0) }
     }
     @objc func addTanto() { model?.askNewTanto() }
+    @objc func biggerText() { ZaFont.shared.bigger() }
+    @objc func smallerText() { ZaFont.shared.smaller() }
+    @objc func resetText() { ZaFont.shared.reset() }
 
     private func buildMenu() {
         let main = NSMenu()
@@ -148,6 +151,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let view = NSMenu(title: "表示")
         view.addItem(item("メモをしまう／出す", #selector(toggleMemo), "\\", target: self))
         view.addItem(item("フルスクリーン", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]))
+        view.addItem(.separator())
+        view.addItem(item("文字を大きく", #selector(biggerText), "+", target: self))
+        view.addItem(item("文字を小さく", #selector(smallerText), "-", target: self))
+        view.addItem(item("文字を標準に戻す", #selector(resetText), "0", target: self))
         let viewItem = NSMenuItem(); viewItem.submenu = view; main.addItem(viewItem)
 
         NSApp.mainMenu = main

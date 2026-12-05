@@ -2,6 +2,35 @@ import SwiftUI
 import AppKit
 import ZaCore
 
+/// 文字の大きさの倍率（⌘+／⌘-／⌘0・UserDefaults に覚える）。既定は少し大きめ
+final class ZaFont: ObservableObject {
+    static let shared = ZaFont()
+    private static let key = "zaFontScale"
+    static let steps: [CGFloat] = [1.0, 1.15, 1.3, 1.45, 1.6, 1.75]
+    static let defaultIndex = 1 // 1.15（既定）
+
+    @Published private(set) var scale: CGFloat
+
+    private init() {
+        let saved = UserDefaults.standard.double(forKey: Self.key)
+        scale = Self.steps.first { abs($0 - saved) < 0.001 } ?? Self.steps[Self.defaultIndex]
+    }
+
+    func bigger() { move(1) }
+    func smaller() { move(-1) }
+    func reset() { apply(Self.steps[Self.defaultIndex]) }
+
+    private func move(_ d: Int) {
+        let i = Self.steps.firstIndex(of: scale) ?? Self.defaultIndex
+        apply(Self.steps[min(Self.steps.count - 1, max(0, i + d))])
+    }
+
+    private func apply(_ v: CGFloat) {
+        scale = v
+        UserDefaults.standard.set(Double(v), forKey: Self.key)
+    }
+}
+
 /// 色と文字（触れるモック「座の試作」に合わせる）
 enum Theme {
     static let bg = Color(hex: 0xfbfaf8)
@@ -33,7 +62,13 @@ enum Theme {
         }
     }
 
-    static func font(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .system(size: size, weight: weight) }
+    static func font(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size * ZaFont.shared.scale, weight: weight)
+    }
+
+    static func mono(_ size: CGFloat) -> Font {
+        .system(size: size * ZaFont.shared.scale, design: .monospaced)
+    }
 }
 
 extension Color {

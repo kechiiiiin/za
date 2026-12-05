@@ -68,7 +68,7 @@ struct ConversationView: View {
         let page: String? = model.isHestia ? model.config.hestiaPage : tanto?.handoff
         return HStack(spacing: 10) {
             Text(title).font(Theme.font(16, .bold)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.tail)
-                .frame(minWidth: min(CGFloat(title.count) * 17, 260), alignment: .leading)
+                .frame(minWidth: min(CGFloat(title.count) * 17 * ZaFont.shared.scale, 260 * ZaFont.shared.scale), alignment: .leading)
                 .layoutPriority(2)
             BadgeView(badge: Badge.of(st, now: model.now, header: true, hestia: model.isHestia))
             Text(who).font(Theme.font(11)).foregroundStyle(Theme.gray).lineLimit(1).truncationMode(.tail)
@@ -267,7 +267,7 @@ struct ConversationView: View {
             }
             if open {
                 Text(Self.toolDetail(call))
-                    .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Color(hex: 0x666666))
+                    .font(Theme.mono(10.5)).foregroundStyle(Color(hex: 0x666666))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 6).padding(.vertical, 5)
@@ -453,7 +453,7 @@ struct ConversationView: View {
                 }
                 if open {
                     Text(Self.workerBody(worker))
-                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(Color(hex: 0x555555))
+                        .font(Theme.mono(11)).foregroundStyle(Color(hex: 0x555555))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 8).padding(.vertical, 6)
@@ -555,7 +555,7 @@ struct Spinner: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 20)) { ctx in
             let a = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360
-            Text("◌").font(.system(size: size)).foregroundStyle(color).rotationEffect(.degrees(a))
+            Text("◌").font(.system(size: size * ZaFont.shared.scale)).foregroundStyle(color).rotationEffect(.degrees(a))
         }
     }
 }

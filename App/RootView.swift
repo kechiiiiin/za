@@ -6,6 +6,7 @@ import ZaCore
 struct RootView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var memo: MemoModel
+    @ObservedObject private var fontScale = ZaFont.shared
     @State private var dragStart: CGFloat?
 
     var body: some View {
@@ -27,6 +28,7 @@ struct RootView: View {
         }
         .background(Theme.bg)
         .environment(\.colorScheme, .light)
+        .id(fontScale.scale)
     }
 
     private func splitter(windowWidth: CGFloat) -> some View {

@@ -120,7 +120,7 @@ final class ComposerTextView: NSTextView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         if string.isEmpty && !hasMarkedText() && !placeholder.isEmpty {
-            let attrs: [NSAttributedString.Key: Any] = [.font: font ?? NSFont.systemFont(ofSize: 13),
+            let attrs: [NSAttributedString.Key: Any] = [.font: font ?? NSFont.systemFont(ofSize: 13 * ZaFont.shared.scale),
                                                         .foregroundColor: NSColor(hex: 0xaaaaaa)]
             let inset = textContainerInset
             let pad = textContainer?.lineFragmentPadding ?? 5
@@ -156,7 +156,7 @@ struct ComposerField: NSViewRepresentable {
         tv.isRichText = false
         tv.importsGraphics = false
         tv.allowsUndo = true
-        tv.font = NSFont.systemFont(ofSize: 13)
+        tv.font = NSFont.systemFont(ofSize: 13 * ZaFont.shared.scale)
         tv.textColor = NSColor(hex: 0x222222)
         tv.backgroundColor = .clear
         tv.drawsBackground = false
@@ -181,6 +181,11 @@ struct ComposerField: NSViewRepresentable {
         tv.onPasteImage = onPasteImage
         tv.onPasteImageFiles = onPasteImageFiles
         tv.onDragHover = onDragHover
+        if context.coordinator.lastScale != ZaFont.shared.scale {
+            context.coordinator.lastScale = ZaFont.shared.scale
+            tv.font = NSFont.systemFont(ofSize: 13 * ZaFont.shared.scale)
+            tv.needsDisplay = true
+        }
         if tv.placeholder != placeholder { tv.placeholder = placeholder; tv.needsDisplay = true }
         if tv.string != text && !tv.hasMarkedText() {
             tv.string = text
@@ -196,6 +201,7 @@ struct ComposerField: NSViewRepresentable {
         var parent: ComposerField
         weak var textView: ComposerTextView?
         var lastFocusToken = ""
+        var lastScale: CGFloat = ZaFont.shared.scale
         init(_ p: ComposerField) { parent = p }
 
         func textDidChange(_ n: Notification) {
@@ -235,11 +241,12 @@ final class MarkdownTextView: NSTextView {
 }
 
 enum MarkdownStyle {
-    static let size: CGFloat = 14
+    static var size: CGFloat { 14 * ZaFont.shared.scale }
     static var base: [NSAttributedString.Key: Any] {
         let p = NSMutableParagraphStyle()
-        p.minimumLineHeight = 26
-        p.maximumLineHeight = 26
+        let lineHeight = 26 * ZaFont.shared.scale
+        p.minimumLineHeight = lineHeight
+        p.maximumLineHeight = lineHeight
         return [.font: NSFont.systemFont(ofSize: size), .foregroundColor: NSColor(hex: 0x222222), .paragraphStyle: p]
     }
 
@@ -314,13 +321,16 @@ struct MarkdownEditor: NSViewRepresentable {
         guard let tv = scroll.documentView as? MarkdownTextView else { return }
         tv.onLink = onLink
         let c = context.coordinator
-        if c.generation != generation {
+        let scaleChanged = c.lastScale != ZaFont.shared.scale
+        if c.generation != generation || scaleChanged {
             c.generation = generation
+            c.lastScale = ZaFont.shared.scale
             if tv.string != text {
                 let sel = tv.selectedRange()
                 tv.string = text
                 tv.setSelectedRange(NSRange(location: min(sel.location, (text as NSString).length), length: 0))
             }
+            tv.typingAttributes = MarkdownStyle.base
             c.flash = flash
             if let s = tv.textStorage { MarkdownStyle.apply(s, flash: flash) }
         } else if c.flash != flash {
@@ -333,6 +343,7 @@ struct MarkdownEditor: NSViewRepresentable {
         var parent: MarkdownEditor
         var generation = -1
         var flash: [Int] = []
+        var lastScale: CGFloat = ZaFont.shared.scale
         init(_ p: MarkdownEditor) { parent = p }
 
         func textDidChange(_ n: Notification) {
