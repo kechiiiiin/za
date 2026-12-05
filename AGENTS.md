@@ -1,0 +1,42 @@
+# 座（za）— 担当（座担当の指示役・作業者）が読む地図
+
+macOS アプリ。仕事ごとの「担当」（Claude Code の会話）とヘスティア本人に依頼し、Markdown のメモ（vault）を読み書きする作業の拠点。画面は SwiftUI（エディタと依頼の欄だけ NSTextView を包む）。WebView は使わない。
+
+## 構成
+
+| 場所 | 中身 |
+|---|---|
+| `ZaCore/` | 画面に依らない決まり（Swift Package・`swift test`）。jsonl の読み取り（`Transcript`）・状態（`StateRules`・`Badge`・`WorkerRow`）・順番待ち（`RequestQueue`）・ヘスティアの会話（`HestiaThreadStore`）・メモ帳の除外と検索とリンク（`Vault`）・色づけ（`MarkdownHighlighter`）・runner の起こし方（`RunnerLauncher`・`PidFile`・`JsonlTail`）・設定（`ConfigStore`） |
+| `App/` | 画面。`main.swift`（起動・メニュー）・`AppModel`（会話の側）・`MemoModel`（メモ帳）・`RootView`（3列・⌘O・名前を聞く小窓）・`SidebarView`・`ConversationView`・`MemoView`・`TextViews`（NSTextView）・`Snapshot`（make snap） |
+| `scripts/runner.sh` | 依頼1件を claude に渡す。座が切り離して起こす（新しいセッション）ので、座が終わっても走り続ける。アプリに同梱される |
+| `scripts/fake-claude.sh` | 擬似の claude（テスト用）。本物の使用量を使わない |
+| `scripts/e2e-detach.sh` | make e2e の中身 |
+| `Fixtures/` | make snap の擬似データ（vault・jsonl・tanto.json）。中身は作りもの。`make fixtures` で jsonl を作り直す |
+
+## 動き方（要点）
+
+- 設定は `~/.config/za/config.json`（vaultRoot・rulesDir・stateDir・claudePath ほか）と `tanto.json`（担当の一覧）。**リポジトリに個人の在りか・名前・Team ID を書かない**（public）
+- 依頼 → `runner.sh <キー> <workdir> <決まり…> -- <依頼>`。出来事は `<stateDir>/<キー>.jsonl`（`za-request` → claude の stream-json → `za-exit`）、走っている間 `<キー>.pid`、会話 id は `<キー>.sid`
+- 状態は jsonl と pid だけから決まる: 実装中（依頼の後に result 無し・pid あり）／確認待ち（最後の result の最後の行が `【確認待ち】`）／済み（`【済み】`・旧 `【配布済み】`。12時間で待機に戻す）／待機／中断
+- 作業者の行 = 最上位の assistant の tool_use（Agent / Task）。終わり = 対応する tool_result（裏で走るものは task_updated）
+- メモ帳は `_memo`・`.git`・`.obsidian`・`.raw`・`.claude`・`.trash`（と `.` で始まるもの全般）を一覧・検索・⌘O に出さず、読みも書きもしない
+
+## 段取り（直したら必ずこの順）
+
+1. `make build`（xcodegen → xcodebuild）
+2. `make unit`（ZaCore のテスト。十数秒）
+3. `make snap` → `build/snap/*.png` を**自分で開いて**、配置・日本語・はみ出しを確かめる（overall・hestia・workers-parallel・waiting・memo-hidden・palette・flash）
+4. runner や状態の決まりを触ったら `make e2e`（送る→座を終了→起こし直す→result で done）
+5. 入れ替えは `make install`（`~/Applications/za.app`）
+
+xcodebuild と swift test は Claude Code の sandbox の中では動かない。sandbox の外で動かす。
+
+## 守ること
+
+- **本物の claude を起こさない**（テスト・snap・e2e は擬似の claude と Fixtures で）。本物での通しは依頼主がする
+- **公開リポジトリ**: vault の絶対パス・人名・メールアドレス・Team ID をどこにも書かない。Team ID は Makefile が `~/.config/kazoku-keijiban/team-id` から読む（表示しない）。コミットに実名を書かない
+- `_memo/` は開かない・表示しない（メモ帳の除外を緩めない。除外のテスト `VaultTests` を消さない）
+- `~/.local/state/app-leader/` の既存ファイルを消さない・書き換えない（かけら帳の履歴が入っている）
+- 画面の正は触れるモック（設計書 vault `hestia/projects/アプリのリーダー設計.md` の段階2）。文言・色・配置を変えるときは snap で前後を比べる
+- worktree を使わない。commit まで（push・配布は指示役）
+- 起こしたテスト用のプロセス（座の e2e など）は最後に止める

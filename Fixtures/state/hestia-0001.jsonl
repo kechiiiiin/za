@@ -1,0 +1,11 @@
+{"type": "za-request", "key": "k", "sid": "s", "at": "2026-12-04T23:08:00Z", "text": "今日の夜ごはん決めて"}
+{"type": "system", "subtype": "init", "session_id": "sess"}
+{"type": "assistant", "timestamp": "2026-12-04T23:08:20Z", "parent_tool_use_id": null, "message": {"role": "assistant", "content": [{"type": "text", "text": "冷蔵庫の記録を見ますわね。"}]}}
+{"type": "assistant", "timestamp": "2026-12-04T23:10:00Z", "parent_tool_use_id": null, "message": {"role": "assistant", "content": [{"type": "text", "text": "鶏むねの照り焼きと、ほうれん草のおひたし、豆腐の味噌汁にしますわ。\n買うものは鶏むね2枚とほうれん草1束だけです。"}]}}
+{"type": "result", "subtype": "success", "result": "鶏むねの照り焼きと、ほうれん草のおひたし、豆腐の味噌汁にしますわ。\n買うものは鶏むね2枚とほうれん草1束だけです。", "total_cost_usd": 0.21, "session_id": "sess"}
+{"type": "za-exit", "key": "k", "at": "2026-12-04T23:10:00Z", "code": 0}
+{"type": "za-request", "key": "k", "sid": "s", "at": "2026-12-04T23:12:00Z", "text": "照り焼きのたれの分量も"}
+{"type": "system", "subtype": "init", "session_id": "sess"}
+{"type": "assistant", "timestamp": "2026-12-04T23:13:00Z", "parent_tool_use_id": null, "message": {"role": "assistant", "content": [{"type": "text", "text": "醤油・みりん・酒を大さじ2ずつ、砂糖を大さじ1ですわ。焼いた鶏に絡めて1分煮詰めれば出来上がりです。"}]}}
+{"type": "result", "subtype": "success", "result": "醤油・みりん・酒を大さじ2ずつ、砂糖を大さじ1ですわ。焼いた鶏に絡めて1分煮詰めれば出来上がりです。", "total_cost_usd": 0.12, "session_id": "sess"}
+{"type": "za-exit", "key": "k", "at": "2026-12-04T23:13:00Z", "code": 0}

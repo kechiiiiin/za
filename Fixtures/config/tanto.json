@@ -1,0 +1,9 @@
+[
+  {"id": "kakera-cho", "name": "かけら帳", "workdir": "/tmp", "rules": ["common.md"], "handoff": "hestia/projects/かけら帳・引き継ぎ.md"},
+  {"id": "gento", "name": "幻灯", "workdir": "/tmp", "rules": ["common.md"], "handoff": "hestia/projects/幻灯・引き継ぎ.md"},
+  {"id": "podcast", "name": "ポッドキャスト編集", "workdir": "/tmp", "rules": ["common.md"], "handoff": "hestia/podcast/ポッドキャスト編集・引き継ぎ.md"},
+  {"id": "slide", "name": "スライド", "workdir": "/tmp", "rules": ["common.md"], "handoff": "hestia/projects/スライド・引き継ぎ.md"},
+  {"id": "za", "name": "座", "workdir": "/tmp", "rules": ["common.md"], "handoff": "hestia/projects/座・引き継ぎ.md"},
+  {"id": "tayori", "name": "便り", "workdir": "/tmp", "rules": ["common.md"]},
+  {"id": "otosata", "name": "音沙汰", "workdir": "/tmp", "rules": ["common.md", "_new.md"]}
+]

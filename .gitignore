@@ -1,0 +1,6 @@
+build/
+*.xcodeproj/
+.build/
+ZaCore/.build/
+ZaCore/.swiftpm/
+.DS_Store

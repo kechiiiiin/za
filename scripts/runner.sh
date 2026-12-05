@@ -1,0 +1,68 @@
+#!/bin/bash
+# 座（za）の runner: 担当／ヘスティアの会話に依頼を1件渡す。座が切り離して起こす（座が終わっても走り続ける）。
+#   runner.sh <会話キー> <workdir> <決まりファイル…> -- <依頼>
+# 環境変数:
+#   ZA_STATE_DIR  出来事の置き場（必須）。<キー>.jsonl に追記・<キー>.sid に会話 id・走っている間 <キー>.pid
+#   ZA_VAULT      --add-dir に渡す（vault）
+#   ZA_CLAUDE     claude の在りか（既定 claude）
+#   ZA_MODEL      既定 opus
+#   ZA_NEW=1      会話を新しく始める（<キー>.new の目印があっても同じ）
+# 目印の行: {"type":"za-request",...,"text":依頼}・claude の stream-json・{"type":"za-exit","code":n}
+# 決まりは会話の最初に記録され --resume では差し替わらない。決まりを直したら会話を始め直す。
+
+main() {
+  set -uo pipefail
+  local key="${1:?会話キー}"; shift
+  local workdir="${1:?workdir}"; shift
+  local rules=()
+  while [ $# -gt 0 ] && [ "$1" != "--" ]; do rules+=("$1"); shift; done
+  [ "${1:-}" = "--" ] && shift
+  local req="${1:?依頼の本文}"
+
+  local state="${ZA_STATE_DIR:?ZA_STATE_DIR}"
+  mkdir -p "${state}"
+  export PATH="${HOME}/.local/bin:${HOME}/.anyenv/bin:${HOME}/.anyenv/envs/nodenv/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+
+  local log="${state}/${key}.jsonl"
+  ZA_PIDFILE="${state}/${key}.pid"   # trap は main を抜けた後に走るので local にしない
+  local pidfile="${ZA_PIDFILE}"
+  local sidfile="${state}/${key}.sid"
+  local newflag="${state}/${key}.new"
+
+  # 同じキーで二重に走らせない
+  if [ -s "${pidfile}" ] && kill -0 "$(head -n1 "${pidfile}")" 2>/dev/null; then
+    echo "走っています: ${key}" >&2; exit 3
+  fi
+  echo "$$" > "${pidfile}"
+  trap 'rm -f "${ZA_PIDFILE}"' EXIT
+
+  local how=() sid
+  if [ "${ZA_NEW:-0}" = 1 ] || [ -e "${newflag}" ] || [ ! -s "${sidfile}" ]; then
+    sid="$(uuidgen | tr 'A-Z' 'a-z')"; echo "${sid}" > "${sidfile}"; how=(--session-id "${sid}")
+    rm -f "${newflag}"
+  else
+    sid="$(head -n1 "${sidfile}")"; how=(--resume "${sid}")
+  fi
+
+  ZA_KEY="${key}" ZA_SID="${sid}" ZA_REQ="${req}" ZA_AT="$(date -u +%FT%TZ)" python3 -c '
+import json, os
+print(json.dumps({"type": "za-request", "key": os.environ["ZA_KEY"], "sid": os.environ["ZA_SID"],
+                  "at": os.environ["ZA_AT"], "text": os.environ["ZA_REQ"]}, ensure_ascii=False))' >> "${log}"
+
+  local args=(-p "${how[@]}" --model "${ZA_MODEL:-opus}" --permission-mode auto)
+  [ -n "${ZA_VAULT:-}" ] && args+=(--add-dir "${ZA_VAULT}")
+  if [ "${#rules[@]}" -gt 0 ]; then
+    args+=(--append-system-prompt "$(cat "${rules[@]}")")
+  fi
+  args+=(--output-format stream-json --verbose "${req}")
+
+  local code=0
+  cd "${workdir}" || code=97
+  if [ "${code}" = 0 ]; then
+    "${ZA_CLAUDE:-claude}" "${args[@]}" >> "${log}" 2>> "${state}/${key}.err.log" < /dev/null
+    code=$?
+  fi
+  printf '{"type":"za-exit","key":"%s","at":"%s","code":%d}\n' "${key}" "$(date -u +%FT%TZ)" "${code}" >> "${log}"
+}
+
+main "$@"

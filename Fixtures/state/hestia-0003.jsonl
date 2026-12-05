@@ -1,0 +1,6 @@
+{"type": "za-request", "key": "k", "sid": "s", "at": "2026-11-30T03:00:00Z", "text": "年末の大掃除の分担を考えて"}
+{"type": "system", "subtype": "init", "session_id": "sess"}
+{"type": "assistant", "timestamp": "2026-11-30T03:00:20Z", "parent_tool_use_id": null, "message": {"role": "assistant", "content": [{"type": "text", "text": "去年の分担を見ますわね。"}]}}
+{"type": "assistant", "timestamp": "2026-11-30T03:02:00Z", "parent_tool_use_id": null, "message": {"role": "assistant", "content": [{"type": "text", "text": "換気扇はご自身、窓は子どもたち、冷蔵庫は空にする日を先に決めますわ。me/年末の大掃除 に書きました。"}]}}
+{"type": "result", "subtype": "success", "result": "換気扇はご自身、窓は子どもたち、冷蔵庫は空にする日を先に決めますわ。me/年末の大掃除 に書きました。", "total_cost_usd": 0.2, "session_id": "sess"}
+{"type": "za-exit", "key": "k", "at": "2026-11-30T03:02:00Z", "code": 0}

@@ -1,0 +1,6 @@
+{"type": "za-request", "key": "k", "sid": "s", "at": "2026-12-02T11:00:00Z", "text": "筋トレの量を見直したい。スクワットがきつい"}
+{"type": "system", "subtype": "init", "session_id": "sess"}
+{"type": "assistant", "timestamp": "2026-12-02T11:00:20Z", "parent_tool_use_id": null, "message": {"role": "assistant", "content": [{"type": "text", "text": "続く量を正としましょう。"}]}}
+{"type": "assistant", "timestamp": "2026-12-02T11:01:00Z", "parent_tool_use_id": null, "message": {"role": "assistant", "content": [{"type": "text", "text": "スクワットを 5×3 から 5×2 に下げ、重さはそのままにしますわ。次の記録で様子を見ましょう。"}]}}
+{"type": "result", "subtype": "success", "result": "スクワットを 5×3 から 5×2 に下げ、重さはそのままにしますわ。次の記録で様子を見ましょう。", "total_cost_usd": 0.18, "session_id": "sess"}
+{"type": "za-exit", "key": "k", "at": "2026-12-02T11:01:00Z", "code": 0}

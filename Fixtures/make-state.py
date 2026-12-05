@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""make snap 用の擬似の jsonl を Fixtures/state/ に書く（中身は作りもの。実在の人・場所は書かない）。
+「いま」は 2026-12-05T02:12:00Z（JST 11:12）。走っている扱いのキーは state/alive.txt。"""
+import json, os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "state")
+os.makedirs(OUT, exist_ok=True)
+
+def req(at, text): return {"type": "za-request", "key": "k", "sid": "s", "at": at, "text": text}
+def text(at, s): return {"type": "assistant", "timestamp": at, "parent_tool_use_id": None,
+                         "message": {"role": "assistant", "content": [{"type": "text", "text": s}]}}
+def agents(at, lst): return {"type": "assistant", "timestamp": at, "parent_tool_use_id": None,
+                             "message": {"role": "assistant", "content": [
+                                 {"type": "tool_use", "id": i, "name": "Agent",
+                                  "input": {"description": d, "prompt": p, "subagent_type": "general-purpose", "model": "sonnet"}}
+                                 for i, d, p in lst]}}
+def done(at, tid, s): return {"type": "user", "timestamp": at, "parent_tool_use_id": None,
+                              "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid,
+                                                                       "content": [{"type": "text", "text": s}]}]}}
+def result(s, cost): return {"type": "result", "subtype": "success", "result": s, "total_cost_usd": cost, "session_id": "sess"}
+def exit_(at): return {"type": "za-exit", "key": "k", "at": at, "code": 0}
+def init(): return {"type": "system", "subtype": "init", "session_id": "sess"}
+
+def turn(reqat, reqtext, opening, workers, closing, endat, cost):
+    lines = [req(reqat, reqtext), init(), text(bump(reqat, 20), opening)]
+    for (i, d, p, start, end, out) in workers:
+        lines.append(agents(start, [(i, d, p)]))
+        if end: lines.append(done(end, i, out))
+    if closing:
+        lines += [text(endat, closing), result(closing, cost), exit_(endat)]
+    return lines
+
+def bump(at, sec):
+    from datetime import datetime, timedelta, timezone
+    d = datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) + timedelta(seconds=sec)
+    return d.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+S = {}
+S["kakera-cho"] = (
+    turn("2026-12-03T12:40:00Z", "予定はカレンダー名で絞って。仕事の分だけ出す",
+         "引き継ぎを読みましたわ。設定に「出すカレンダー」を足して、作業者に頼みますわね。",
+         [("w-k1", "予定をカレンダー名で絞る", "ios/AGENTS.md を読み、CalendarFilter を Core に足す。受け入れ条件: make unit が通る",
+           "2026-12-03T12:41:00Z", "2026-12-03T12:44:38Z", "ios/AGENTS.md を読んだ\nCalendarFilter を Core に追加\nmake unit → 51 passed\nmake snap SCENE=day.events → PNG\ncommit 7a7bec5")],
+         "出しましたわ。\n【済み】20261203.2140", "2026-12-03T12:46:00Z", 0.92)
+    + turn("2026-12-04T00:05:00Z", "写真の下の余白を少し詰めて",
+           "引き継ぎを読みましたわ。12pt を 8pt にして作業者に頼みますわね。",
+           [("w-k2", "写真の下の余白を 8pt に", "EditorView の photoBottomInset を 12 → 8 に。make snap SCENE=editor.pasted-photo で確かめる",
+             "2026-12-04T00:06:00Z", "2026-12-04T00:08:40Z", "ios/AGENTS.md を読んだ\nmake doctor → OK\nEditorView.swift: photoBottomInset 12 → 8\nmake unit → 42 passed\nmake snap SCENE=editor.pasted-photo → build/snap/…png\ncommit 3f2a91c")],
+           "PNG で確かめて、TestFlight に出しましたわ（依頼から入れられるまで 6分）。\n【済み】20261204.0912", "2026-12-04T00:11:00Z", 1.05))
+S["gento"] = turn("2026-12-05T01:40:00Z", "目次ページを自動で作って",
+    "目次の順を保存するには、本番の D1 に列を1つ足す必要がありますわ（いま 312 件）。まず作業者に作らせますわね。",
+    [("w-g1", "目次ページの自動生成", "目次ページを作る。migration は作るだけで流さない",
+      "2026-12-05T01:41:00Z", "2026-12-05T01:45:12Z", "migration 0014_add_toc_order.sql を作成（まだ流していない）\nnpm test → 18 passed\ncommit 9c1d2e0")],
+    "作業者の分は確かめましたわ。**本番の D1 に migration を流してよいかしら？**（流す前後の件数を控えます）\n【確認待ち】本番 D1 に列を足す", "2026-12-05T01:46:00Z", 0.74)
+S["podcast"] = [req("2026-12-05T02:00:00Z", "#42 の素材を通して。いつもの書き出しまで"), init(),
+    text("2026-12-05T02:00:20Z", "引き継ぎを読みましたわ。2人の声の差を測る係と、無音を詰める係に分けて並べますわね。"),
+    agents("2026-12-05T02:01:00Z", [("w-p1", "2人の声の差を測ってそろえる", "2人の声の大きさ（LUFS）を測り、小さい方を持ち上げる。聴き比べ用に30秒ずつ書き出す"),
+                                    ("w-p2", "無音を詰めて書き出す", "1.2秒以上の無音を 0.6秒に詰め、いつもの設定で書き出す")])]
+S["slide"] = turn("2026-12-05T00:10:00Z", "12/12 の LT、本の5章で10枚",
+    "本の5章を読み直して、骨組みから作りますわ。",
+    [("w-s1", "5章の要点を抜き出す", "5章の要点を箇条書きに", "2026-12-05T00:11:00Z", "2026-12-05T00:14:04Z", "プロセス管理（fork / exec / 終了）\nシグナル\nデーモン"),
+     ("w-s2", "幻灯で10枚の下書き", "要点から10枚の下書き。本番には出さない", "2026-12-05T00:15:00Z", "2026-12-05T00:21:42Z", "幻灯に下書き 10枚（本番には出していない）")],
+    "下書きを幻灯に置きましたわ。本番反映は合図をいただいてからにします。\n【済み】下書き 10枚", "2026-12-05T00:37:00Z", 1.31)
+S["za"] = turn("2026-12-05T01:40:00Z", "確認待ちのカードをもう少し目立たせて",
+    "引き継ぎを読みましたわ。色だけの直しなので作業者1人で足ります。",
+    [("w-z1", "確認待ちの色を濃く", "BadgeView の確認待ちの色を濃く。make snap で確かめる", "2026-12-05T01:41:00Z", "2026-12-05T01:42:35Z", "Theme.swift の色を変更\nmake snap → PNG\ncommit 1b0c3d2")],
+    "座の新しい版を入れ替えましたわ。\n【済み】0.1.1", "2026-12-05T01:52:00Z", 0.58)
+S["tayori"] = turn("2026-11-29T02:00:00Z", "X タブの動画をアプリ内で再生したい",
+    "引き継ぎを読みましたわ。作業者に頼みますわね。",
+    [("w-t1", "X の動画をアプリ内で再生", "AVPlayer で再生する", "2026-11-29T02:01:00Z", "2026-11-29T02:09:53Z", "AVPlayer で再生\ncommit 4d2e8f1")],
+    "出しましたわ。\n【済み】20261129.11102", "2026-11-29T02:15:00Z", 0.88)
+S["hestia-0001"] = turn("2026-12-04T23:08:00Z", "今日の夜ごはん決めて",
+    "冷蔵庫の記録を見ますわね。", [],
+    "鶏むねの照り焼きと、ほうれん草のおひたし、豆腐の味噌汁にしますわ。\n買うものは鶏むね2枚とほうれん草1束だけです。", "2026-12-04T23:10:00Z", 0.21) \
+    + turn("2026-12-04T23:12:00Z", "照り焼きのたれの分量も", "", [],
+    "醤油・みりん・酒を大さじ2ずつ、砂糖を大さじ1ですわ。焼いた鶏に絡めて1分煮詰めれば出来上がりです。", "2026-12-04T23:13:00Z", 0.12)
+S["hestia-0002"] = turn("2026-12-02T11:00:00Z", "筋トレの量を見直したい。スクワットがきつい",
+    "続く量を正としましょう。", [],
+    "スクワットを 5×3 から 5×2 に下げ、重さはそのままにしますわ。次の記録で様子を見ましょう。", "2026-12-02T11:01:00Z", 0.18)
+S["hestia-0003"] = turn("2026-11-30T03:00:00Z", "年末の大掃除の分担を考えて",
+    "去年の分担を見ますわね。", [],
+    "換気扇はご自身、窓は子どもたち、冷蔵庫は空にする日を先に決めますわ。me/年末の大掃除 に書きました。", "2026-11-30T03:02:00Z", 0.2)
+
+for key, lines in S.items():
+    # 空の opening（続きの依頼）は落とす
+    lines = [l for l in lines if not (l.get("type") == "assistant" and l["message"]["content"][0].get("text") == "")]
+    with open(os.path.join(OUT, f"{key}.jsonl"), "w") as f:
+        for l in lines: f.write(json.dumps(l, ensure_ascii=False) + "\n")
+with open(os.path.join(OUT, "alive.txt"), "w") as f:
+    f.write("podcast\n")
+print("wrote", len(S), "files to", OUT)

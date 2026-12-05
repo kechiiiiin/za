@@ -1,0 +1,115 @@
+import AppKit
+import SwiftUI
+import ZaCore
+
+/// make snap: 擬似の vault と jsonl（Fixtures/）で主要画面を描き、PNG に書いて終わる。
+/// 窓は画面の外に置き、NSView の cacheDisplay で描く（スクリーン録画の許可に頼らない）。
+@MainActor
+final class SnapRunner {
+    let output: URL
+    let fixtures: URL
+    var model: AppModel!
+    var memo: MemoModel!
+    var window: NSWindow!
+
+    /// 擬似データの「いま」（JST 2026-12-05 11:12）
+    static let fixedNow = ZaTime.parse("2026-12-05T02:12:00Z")!
+
+    init(output: URL, fixtures: URL) {
+        self.output = output
+        self.fixtures = fixtures
+    }
+
+    struct Scene {
+        let name: String
+        let apply: (SnapRunner) -> Void
+    }
+
+    let scenes: [Scene] = [
+        Scene(name: "overall") { s in
+            s.model.selection = .tanto("kakera-cho")
+            s.memo.shown = true
+            s.memo.select("hestia/projects/かけら帳・引き継ぎ.md")
+        },
+        Scene(name: "hestia") { s in
+            s.model.selection = .hestia(s.model.threads.first?.key ?? "")
+        },
+        Scene(name: "workers-parallel") { s in
+            s.model.selection = .tanto("podcast")
+            if let w = s.model.transcript("podcast").orderedWorkers.first { s.model.expandedWorkers = [w.id] }
+        },
+        Scene(name: "waiting") { s in
+            s.model.expandedWorkers = []
+            s.model.selection = .tanto("gento")
+        },
+        Scene(name: "memo-hidden") { s in
+            s.model.selection = .tanto("kakera-cho")
+            s.memo.shown = false
+        },
+        Scene(name: "palette") { s in
+            s.memo.shown = true
+            s.memo.openPalette()
+            s.memo.query = "余白"
+            s.memo.runSearch()
+        },
+        Scene(name: "flash") { s in
+            s.memo.closePalette()
+            s.memo.flashLines = [8]
+            s.memo.toast = "かけら帳担当が書き足しました"
+            s.memo.loadGeneration += 1
+        },
+    ]
+
+    func run() {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: output, withIntermediateDirectories: true)
+        let tmp = fm.temporaryDirectory.appendingPathComponent("za-snap-\(UUID().uuidString)")
+        try? fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let configDir = tmp.appendingPathComponent("config")
+        try? fm.copyItem(at: fixtures.appendingPathComponent("config"), to: configDir)
+
+        let config = ZaConfig(vaultRoot: fixtures.appendingPathComponent("vault").path,
+                              rulesDir: fixtures.appendingPathComponent("rules").path,
+                              stateDir: fixtures.appendingPathComponent("state").path,
+                              claudePath: "/usr/bin/false", hestiaPage: "hestia/いま.md")
+        let aliveText = (try? String(contentsOf: fixtures.appendingPathComponent("state/alive.txt"), encoding: .utf8)) ?? ""
+        let alive = Set(aliveText.split(whereSeparator: \.isNewline).map(String.init))
+        let now = SnapRunner.fixedNow
+        model = AppModel(config: config, store: ConfigStore(dir: configDir), clock: { now },
+                         aliveOverride: { alive.contains($0) }, runnerPath: "/usr/bin/false")
+        memo = MemoModel(vault: Vault(root: config.vaultURL), newPageFolder: "me", stateURL: nil)
+        for p in ["me/思いつき.md", "hestia/いま.md", "hestia/projects/かけら帳・引き継ぎ.md"] { memo.open(p) }
+        memo.expanded = ["me", "hestia"]
+
+        window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 1440, height: 900),
+                          styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = NSHostingView(rootView: RootView(model: model, memo: memo))
+        window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        window.orderFrontRegardless()
+        step(0)
+    }
+
+    private func step(_ i: Int) {
+        guard i < scenes.count else {
+            print("snap: \(scenes.count) 枚 → \(output.path)")
+            NSApp.terminate(nil)
+            return
+        }
+        scenes[i].apply(self)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+            self.capture(self.scenes[i].name)
+            self.step(i + 1)
+        }
+    }
+
+    private func capture(_ name: String) {
+        guard let v = window.contentView else { return }
+        v.layoutSubtreeIfNeeded()
+        v.displayIfNeeded()
+        guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+        v.cacheDisplay(in: v.bounds, to: rep)
+        let url = output.appendingPathComponent("\(name).png")
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+        print("snap: \(url.path)")
+    }
+}
